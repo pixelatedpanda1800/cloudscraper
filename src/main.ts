@@ -22,7 +22,7 @@ import {
   render,
   sizeCanvas,
   type Selection,
-} from './render/debugRenderer';
+} from './render/renderer';
 
 /** M0 debug harness. Fixed-timestep accumulator drives the deterministic sim;
  *  rendering happens at display rate. Sim logic never touches wall-clock time.

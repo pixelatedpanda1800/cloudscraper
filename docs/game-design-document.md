@@ -223,18 +223,18 @@ Onboarding flows through the objectives panel (§6). Target: a new player places
 
 1. Free demo at launch — sandboxed 1★ slice, no account, imports on purchase.
 2. Paddle (merchant of record) for payments.
-3. Name: **CloudScraper** — tower-to-the-clouds imagery. Trademark search still to be run before M1 art lock.
+3. Name: **CloudScraper** — tower-to-the-clouds imagery. Trademark search complete (July 2026): one expired record found, no live conflict — clear to proceed. Domain **cloudscraper.uk** confirmed available. M1 art lock is unblocked.
 4. Offline grace period: 24h local cache, server wins on reconnect.
 5. Refunds: 14-day window; entitlement revoked and saves deleted (7-day purge buffer).
 6. Account flow: purchase-first — Paddle checkout email auto-creates the account, magic-link sign-in.
 7. Beta: free comp keys via `beta`-flagged entitlements.
 8. Team: solo developer with Claude support; roadmap re-based to ~14–18 months.
+9. Trademark/domain cleared (July 2026): expired trademark record only, no conflict; cloudscraper.uk available as the domain.
 
 **Still open:**
 
 1. Price — validate in beta (anchor range $10–20).
-2. CloudScraper trademark/domain availability check — before M1.
-3. Demo cap tuning — does the 1★→2★ slice convert? Measure in beta.
+2. Demo cap tuning — does the 1★→2★ slice convert? Measure in beta.
 
 ---
 

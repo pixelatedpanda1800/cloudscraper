@@ -18,7 +18,7 @@ See **`docs/project-plan.md`** — it is updated with every commit and always re
 ## Layout
 
 - `src/sim/` — engine: `sim.ts` (tick/run/runWithLog, public API), `agents.ts` (schedules, movement, stress, route planning), `elevator.ts` (SCAN control, multi-car shafts, boarding), `actions.ts`, `tower.ts` (scenario builder), `catalog.ts` (per-facility data: cost, width, staffing, income), `economy.ts` (clock-driven income events), `hash.ts` (FNV state hash for replay checks), `clock.ts`, `rng.ts`, `constants.ts`, `types.ts`
-- `src/render/debugRenderer.ts` — Canvas2D debug view + hit-testing; `src/main.ts` — harness, HUD, inspector panel
+- `src/render/renderer.ts` — Canvas2D pixel-art view (per-kind facades, stairs, elevator cars, agent sprites) + hit-testing; `src/main.ts` — harness, HUD, inspector panel
 - `tests/` — Vitest; `scripts/bench.ts` — perf check (~120k ticks/sec on 1,008 agents; keep ≥100k)
 
 ## Commands
