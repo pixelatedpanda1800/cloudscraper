@@ -2,11 +2,11 @@
 
 A web-based spiritual successor to SimTower (working title CloudScraper; folder named SimTower for historical reasons — never use "SimTower" in shipped names/art, it's an EA trademark).
 
-**Read first:** `docs/game-design-document.md` (the spec — §16 has the decisions log) and `docs/simtower-research-brief.md` (why each design decision was made). GitHub: `pixelatedpanda1800/cloudscraper` (private).
+**Read first:** `docs/project-plan.md` (current status, remaining work, decisions log — the source of truth for where the project stands), then `docs/game-design-document.md` (the spec — §16 has the decisions log) and `docs/simtower-research-brief.md` (why each design decision was made). GitHub: `pixelatedpanda1800/cloudscraper` (private).
 
-## Current status (July 2026)
+## Current status
 
-**M0 (sim core) is functionally complete.** Deterministic fixed-timestep sim + canvas debug renderer + inspector UI. 12 tests passing. Next milestone: M1 vertical slice (GDD §14) — more facility types, stairs/escalators, stress→satisfaction→rent consequences, first pixel-art pass.
+See **`docs/project-plan.md`** — it is updated with every commit and always reflects the actual state. Do not rely on this file for status.
 
 ## Architecture rules (do not break)
 
@@ -28,6 +28,8 @@ A web-based spiritual successor to SimTower (working title CloudScraper; folder 
 ## Conventions
 
 TypeScript strict; no classes in sim state (plain data + functions); per-facility gameplay numbers live in the `catalog.ts` table, economy-wide and timing tunables in `constants.ts` — either way with a comment giving the sim-time/gameplay meaning; every new mechanic gets a determinism-safe test; commit messages describe player-visible behavior, not just code.
+
+**Every commit updates `docs/project-plan.md`**: check off completed work, adjust the remaining-work list, add a progress-log line, and record any new key decisions. Include the plan update in the same commit where possible (a PostToolUse hook in `.claude/settings.json` reminds you if you forget).
 
 ## Design guardrails from the GDD
 

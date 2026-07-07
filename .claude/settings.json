@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "CMD=$(jq -r '.tool_input.command // \"\"'); case \"$CMD\" in *'git commit'*) echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"A git commit just completed. Project rule: docs/project-plan.md must be updated with every commit (status checkboxes, remaining work, progress log line, any new key decisions). If this commit did not include an up-to-date docs/project-plan.md, update it now and amend or make a follow-up commit.\"}}';; esac",
+            "timeout": 10,
+            "statusMessage": "Checking project plan is up to date"
+          }
+        ]
+      }
+    ]
+  }
+}

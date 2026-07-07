@@ -24,4 +24,7 @@ Thumbs.db
 
 # Test coverage
 coverage/
-.claude/
+
+# Claude Code — commit shared project settings (hooks), ignore personal/local files
+.claude/*
+!.claude/settings.json
