@@ -73,7 +73,7 @@ export function buildScenario(opts: ScenarioOptions): SimState {
       lowFloor: 0,
       highFloor: floors - 1,
       cars,
-      service: false,
+      type: 'standard',
       builtTick: 0,
       cost: 0,
       boardedToday: 0,
@@ -181,4 +181,35 @@ export function stairById(state: SimState, id: number): Stair | undefined {
 
 export function shaftById(state: SimState, id: number): ElevatorShaft | undefined {
   return state.shafts.find((s) => s.id === id);
+}
+
+/** Lobby floors (GDD §7): the ground lobby (always floor 0) plus any placed
+ *  sky lobbies, ascending. Elevator zones run lobby-to-lobby, and express
+ *  elevators stop only at these. Recomputed on demand — only the placement
+ *  action and express route-planning need it, never the hot per-agent path. */
+export function lobbyFloors(state: SimState): number[] {
+  const floors = new Set<number>([0]);
+  for (const f of state.facilities) if (f.kind === 'lobby') floors.add(f.floor);
+  return [...floors].sort((a, b) => a - b);
+}
+
+export function isLobbyFloor(state: SimState, floor: number): boolean {
+  if (floor === 0) return true;
+  return state.facilities.some((f) => f.kind === 'lobby' && f.floor === floor);
+}
+
+/** Greatest lobby floor at or below `floor` — the bottom of `floor`'s zone. */
+export function zoneBottom(state: SimState, floor: number): number {
+  let bottom = 0;
+  for (const lf of lobbyFloors(state)) if (lf <= floor && lf > bottom) bottom = lf;
+  return bottom;
+}
+
+/** Smallest lobby floor strictly above `floor`, or null if none. */
+export function nextLobbyAbove(state: SimState, floor: number): number | null {
+  let best: number | null = null;
+  for (const lf of lobbyFloors(state)) {
+    if (lf > floor && (best === null || lf < best)) best = lf;
+  }
+  return best;
 }

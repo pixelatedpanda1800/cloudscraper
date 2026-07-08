@@ -13,6 +13,11 @@ import {
   EST_ELEVATOR_WAIT_PER_QUEUED,
   EST_REMAINING_FLOOR,
   HOTEL_OCCUPANCY,
+  MAX_EXPRESS_SHAFTS,
+  MAX_SERVICE_SPAN,
+  MAX_SHAFTS_PER_ZONE,
+  MAX_STANDARD_SPAN,
+  MIN_SHAFT_SPACING,
   NOISE_ACTIVE_FROM_HOUR,
   NOISE_ACTIVE_TO_HOUR,
   NOISE_RADIUS_TILES,
@@ -24,6 +29,10 @@ import {
   SAT_LEAVE_BELOW,
   SAT_LEAVE_QUARTERS,
   SHAFT_COST,
+  SHAFT_COST_EXPRESS,
+  SHAFT_COST_SERVICE,
+  SKY_LOBBY_COST,
+  SKY_LOBBY_INTERVAL,
   STAIR_CLIMB_TICKS,
   STAIR_COST,
   STAR2_POP,
@@ -63,13 +72,23 @@ export interface FacilityTuning {
 export interface Tuning {
   // Economy
   startingCash: number; // applied at scenario build only
-  shaftCost: number;
+  shaftCost: number; // standard shaft
+  shaftCostService: number;
+  shaftCostExpress: number;
   carCost: number;
   stairCost: number;
+  skyLobbyCost: number;
   demolishRefund: number; // 0–1 fraction
   refundWindowTicks: number;
   daysPerQuarter: number;
   vacantUpkeepPerQuarter: number;
+  // Elevator placement rules (GDD §7)
+  maxStandardSpan: number; // floors a standard shaft may cover
+  maxServiceSpan: number;
+  minShaftSpacing: number; // min tile gap between adjacent shaft centers
+  maxShaftsPerZone: number; // standard+service shafts per lobby-to-lobby zone
+  maxExpressShafts: number; // express shafts tower-wide
+  skyLobbyInterval: number; // floors between eligible sky-lobby positions
   // Agents & stress
   walkSpeed: number; // tiles per tick
   stressPerWaitTick: number;
@@ -122,13 +141,22 @@ export interface TuningFieldDef {
 
 export const TUNING_FIELDS: readonly TuningFieldDef[] = [
   { key: 'startingCash', group: 'Economy', label: 'Starting cash $ (new game only)', min: 0 },
-  { key: 'shaftCost', group: 'Economy', label: 'Elevator shaft cost $', min: 0 },
+  { key: 'shaftCost', group: 'Economy', label: 'Standard shaft cost $', min: 0 },
+  { key: 'shaftCostService', group: 'Economy', label: 'Service shaft cost $', min: 0 },
+  { key: 'shaftCostExpress', group: 'Economy', label: 'Express shaft cost $', min: 0 },
   { key: 'carCost', group: 'Economy', label: 'Extra elevator car cost $', min: 0 },
   { key: 'stairCost', group: 'Economy', label: 'Stairs cost $', min: 0 },
+  { key: 'skyLobbyCost', group: 'Economy', label: 'Sky lobby cost $', min: 0 },
   { key: 'demolishRefund', group: 'Economy', label: 'Demolish refund fraction', min: 0, max: 1 },
   { key: 'refundWindowTicks', group: 'Economy', label: 'Refund window (ticks)', min: 0, integer: true },
   { key: 'daysPerQuarter', group: 'Economy', label: 'Sim-days per rent quarter', min: 1, integer: true },
   { key: 'vacantUpkeepPerQuarter', group: 'Economy', label: 'Vacant unit upkeep $/qtr', min: 0 },
+  { key: 'maxStandardSpan', group: 'Elevators', label: 'Max standard shaft span (floors)', min: 1, integer: true },
+  { key: 'maxServiceSpan', group: 'Elevators', label: 'Max service shaft span (floors)', min: 1, integer: true },
+  { key: 'minShaftSpacing', group: 'Elevators', label: 'Min shaft spacing (tiles)', min: 1, integer: true },
+  { key: 'maxShaftsPerZone', group: 'Elevators', label: 'Max shafts between lobbies', min: 1, integer: true },
+  { key: 'maxExpressShafts', group: 'Elevators', label: 'Max express shafts (tower)', min: 0, integer: true },
+  { key: 'skyLobbyInterval', group: 'Elevators', label: 'Sky lobby every N floors', min: 2, integer: true },
   { key: 'walkSpeed', group: 'Agents & stress', label: 'Walk speed (tiles/tick)', min: 0.05 },
   { key: 'stressPerWaitTick', group: 'Agents & stress', label: 'Stress per queue tick', min: 0 },
   { key: 'stressRecoveryPerTick', group: 'Agents & stress', label: 'Stress recovery per tick', min: 0 },
@@ -193,12 +221,21 @@ export function defaultTuning(): Tuning {
   return {
     startingCash: STARTING_CASH,
     shaftCost: SHAFT_COST,
+    shaftCostService: SHAFT_COST_SERVICE,
+    shaftCostExpress: SHAFT_COST_EXPRESS,
     carCost: CAR_COST,
     stairCost: STAIR_COST,
+    skyLobbyCost: SKY_LOBBY_COST,
     demolishRefund: DEMOLISH_REFUND,
     refundWindowTicks: REFUND_WINDOW_TICKS,
     daysPerQuarter: DAYS_PER_QUARTER,
     vacantUpkeepPerQuarter: VACANT_UPKEEP_PER_QUARTER,
+    maxStandardSpan: MAX_STANDARD_SPAN,
+    maxServiceSpan: MAX_SERVICE_SPAN,
+    minShaftSpacing: MIN_SHAFT_SPACING,
+    maxShaftsPerZone: MAX_SHAFTS_PER_ZONE,
+    maxExpressShafts: MAX_EXPRESS_SHAFTS,
+    skyLobbyInterval: SKY_LOBBY_INTERVAL,
     walkSpeed: WALK_SPEED,
     stressPerWaitTick: STRESS_PER_WAIT_TICK,
     stressRecoveryPerTick: STRESS_RECOVERY_PER_TICK,

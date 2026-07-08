@@ -2,10 +2,13 @@ import { clearLeg, departTenants, spawnTenants } from './agents';
 import { CATALOG } from './catalog';
 import { LOT_WIDTH, MAX_CARS_PER_SHAFT, STAIR_WIDTH } from './constants';
 import { updateStar } from './economy';
-import { invalidateFacilityIndex } from './tower';
+import { invalidateFacilityIndex, isLobbyFloor, nextLobbyAbove, zoneBottom } from './tower';
 import { applyTuningPatch } from './tuning';
 import type { TuningPatch } from './tuning';
-import type { ElevatorCar, ElevatorShaft, Facility, SimState } from './types';
+import type { ElevatorCar, ElevatorShaft, Facility, ShaftType, SimState } from './types';
+
+/** A shaft renders ~3 tiles wide at its x; placement/overlap use this. */
+const SHAFT_TILE_WIDTH = 3;
 
 /** Player actions. Applied between ticks; recorded with their tick so a save
  *  can be reconstructed as snapshot + action log (GDD §12). Every mutation of
@@ -17,7 +20,8 @@ import type { ElevatorCar, ElevatorShaft, Facility, SimState } from './types';
  *  see the same values at the same ticks. */
 
 export type Action =
-  | { type: 'addShaft'; service?: boolean }
+  | { type: 'addShaft'; service?: boolean } // auto-placed standard/service shaft (convenience)
+  | { type: 'placeShaft'; shaftType: ShaftType; x: number; floor: number } // player-directed
   | { type: 'removeShaft'; shaftId: number }
   | { type: 'addCar'; shaftId: number }
   | { type: 'removeCar'; shaftId: number }
@@ -94,35 +98,105 @@ function dumpQueues(state: SimState, shaft: ElevatorShaft): void {
   }
 }
 
+function shaftCostOf(state: SimState, type: ShaftType): number {
+  return type === 'express'
+    ? state.tuning.shaftCostExpress
+    : type === 'service'
+      ? state.tuning.shaftCostService
+      : state.tuning.shaftCost;
+}
+
+/** Compute a shaft's vertical span for a given type + anchor floor (GDD §7):
+ *  express runs the full tower; standard/service serve one lobby-to-lobby zone,
+ *  capped at the type's max span. */
+function shaftSpanFor(state: SimState, type: ShaftType, anchorFloor: number): { low: number; high: number } {
+  if (type === 'express') return { low: 0, high: state.floors - 1 };
+  const maxSpan = type === 'service' ? state.tuning.maxServiceSpan : state.tuning.maxStandardSpan;
+  const low = zoneBottom(state, anchorFloor);
+  const nextLobby = nextLobbyAbove(state, low);
+  const high = nextLobby !== null ? Math.min(nextLobby, low + maxSpan) : Math.min(state.floors - 1, low + maxSpan);
+  return { low, high };
+}
+
+/** Place a shaft of `type` at tile `x`, anchored at `anchorFloor`, enforcing
+ *  the GDD §7 rules: span/height cap (via shaftSpanFor), min horizontal
+ *  spacing (proximity), per-zone density (standard/service) or tower-wide
+ *  express count, no overlap with rooms/stairs, funds. Shared by the
+ *  player-directed placeShaft action and the auto-placing addShaft. */
+function placeShaftCore(state: SimState, type: ShaftType, x: number, anchorFloor: number): boolean {
+  const t = state.tuning;
+  if (!Number.isInteger(x) || x < 0 || x + SHAFT_TILE_WIDTH > LOT_WIDTH) return false;
+
+  const { low, high } = shaftSpanFor(state, type, anchorFloor);
+  if (high - low < 1) return false; // a shaft must connect at least two floors
+
+  // Proximity: keep shaft centers at least minShaftSpacing tiles apart.
+  for (const s of state.shafts) {
+    if (Math.abs(s.x - x) < t.minShaftSpacing) return false;
+  }
+
+  // Count limits. Express is capped tower-wide; standard/service are capped
+  // per lobby-to-lobby zone (both default high — the real limit is spacing +
+  // cost + rentable space, per the guardrail).
+  if (type === 'express') {
+    if (state.shafts.filter((s) => s.type === 'express').length >= t.maxExpressShafts) return false;
+  } else {
+    const inZone = state.shafts.filter(
+      (s) => s.type !== 'express' && zoneBottom(state, s.lowFloor) === low,
+    ).length;
+    if (inZone >= t.maxShaftsPerZone) return false;
+  }
+
+  // No overlap with rooms (they'd swallow the shaft) or stairs. Lobbies are
+  // pierced by shafts, so they don't block.
+  for (const f of state.facilities) {
+    if (f.kind === 'lobby') continue;
+    if (f.floor >= low && f.floor <= high && x < f.x + f.width && f.x < x + SHAFT_TILE_WIDTH) return false;
+  }
+  for (const st of state.stairs) {
+    if (st.floorLow + 1 >= low && st.floorLow <= high && x < st.x + STAIR_WIDTH && st.x < x + SHAFT_TILE_WIDTH)
+      return false;
+  }
+
+  const cost = shaftCostOf(state, type);
+  if (state.cash < cost) return false;
+
+  const id = state.shafts.length === 0 ? 0 : Math.max(...state.shafts.map((s) => s.id)) + 1;
+  const queueUp: Record<number, number[]> = {};
+  const queueDown: Record<number, number[]> = {};
+  for (let f = low; f <= high; f++) {
+    queueUp[f] = [];
+    queueDown[f] = [];
+  }
+  state.cash -= cost;
+  state.shafts.push({
+    id,
+    x,
+    lowFloor: low,
+    highFloor: high,
+    cars: [newCar(low)],
+    type,
+    builtTick: state.tick,
+    cost,
+    boardedToday: 0,
+    waitTicksToday: 0,
+    queueUp,
+    queueDown,
+  });
+  return true;
+}
+
 export function applyAction(state: SimState, action: Action): boolean {
   switch (action.type) {
     case 'addShaft': {
-      const shaftCost = state.tuning.shaftCost;
-      if (state.cash < shaftCost) return false;
-      const id = state.shafts.length === 0 ? 0 : Math.max(...state.shafts.map((s) => s.id)) + 1;
+      // Convenience auto-placement (dev/test): standard or service, anchored
+      // at the ground zone, dropped just right of the rightmost shaft.
       const x = state.shafts.length === 0 ? 30 : Math.max(...state.shafts.map((s) => s.x)) + 6;
-      const queueUp: Record<number, number[]> = {};
-      const queueDown: Record<number, number[]> = {};
-      for (let f = 0; f < state.floors; f++) {
-        queueUp[f] = [];
-        queueDown[f] = [];
-      }
-      state.cash -= shaftCost;
-      state.shafts.push({
-        id,
-        x,
-        lowFloor: 0,
-        highFloor: state.floors - 1,
-        cars: [newCar(0)],
-        service: !!action.service,
-        builtTick: state.tick,
-        cost: shaftCost,
-        boardedToday: 0,
-        waitTicksToday: 0,
-        queueUp,
-        queueDown,
-      });
-      return true;
+      return placeShaftCore(state, action.service ? 'service' : 'standard', x, 0);
+    }
+
+    case 'placeShaft': {
+      return placeShaftCore(state, action.shaftType, action.x, action.floor);
     }
 
     case 'removeShaft': {
@@ -164,6 +238,38 @@ export function applyAction(state: SimState, action: Action): boolean {
     }
 
     case 'placeFacility': {
+      if (action.kind === 'lobby') {
+        // Sky lobby (GDD §7): a full-width transfer floor on an eligible
+        // interval floor, clear of other facilities. Creates a new elevator
+        // zone and an express stop.
+        const { floor } = action;
+        if (floor <= 0 || floor >= state.floors) return false;
+        if (floor % state.tuning.skyLobbyInterval !== 0) return false;
+        if (isLobbyFloor(state, floor)) return false;
+        if (state.facilities.some((f) => f.floor === floor)) return false; // full width needs a clear floor
+        if (state.cash < state.tuning.skyLobbyCost) return false;
+        state.cash -= state.tuning.skyLobbyCost;
+        const id = state.facilities.reduce((m, f) => Math.max(m, f.id), -1) + 1;
+        state.facilities.push({
+          id,
+          kind: 'lobby',
+          floor,
+          x: 0,
+          width: LOT_WIDTH,
+          builtTick: state.tick,
+          cost: state.tuning.skyLobbyCost,
+          sold: false,
+          noise: 0,
+          satisfaction: state.tuning.satInitial,
+          lowSatQuarters: 0,
+          vacant: false,
+          vacantSinceTick: 0,
+          dirty: false,
+          assignedTo: -1,
+        });
+        invalidateFacilityIndex(state);
+        return true;
+      }
       const def = CATALOG[action.kind];
       const cost = state.tuning.facilities[action.kind].cost;
       if (!def.buildable) return false;
@@ -222,7 +328,8 @@ export function applyAction(state: SimState, action: Action): boolean {
       const idx = state.facilities.findIndex((f) => f.id === action.facilityId);
       if (idx < 0) return false;
       const fac = state.facilities[idx];
-      if (fac.kind === 'lobby') return false; // the lobby is forever
+      if (fac.kind === 'lobby' && fac.floor === 0) return false; // the ground lobby is forever
+      // (sky lobbies can be removed; shafts keep their span, express loses a stop)
       state.cash += refundFor(state, fac.builtTick, fac.cost);
       state.facilities.splice(idx, 1);
       invalidateFacilityIndex(state);

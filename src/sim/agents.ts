@@ -3,8 +3,8 @@ import { tickOfDay } from './clock';
 import { CATALOG } from './catalog';
 import { enqueueAgent } from './elevator';
 import { hashJitter } from './rng';
-import { facilityById, shaftById, stairById } from './tower';
-import type { Agent, Facility, SimState } from './types';
+import { facilityById, lobbyFloors, shaftById, stairById } from './tower';
+import type { Agent, ElevatorShaft, Facility, SimState } from './types';
 import type { AgentRole } from './types';
 
 /** Gameplay numbers (speeds, stress rates, probabilities, prices) come from
@@ -14,6 +14,20 @@ import type { AgentRole } from './types';
 /** Roles allowed to ride service elevators (GDD §7). */
 export function canUseServiceShaft(role: AgentRole): boolean {
   return role === 'staff' || role === 'housekeeper';
+}
+
+/** The floor an express shaft would carry a rider to: the lobby floor within
+ *  the shaft's span nearest the destination, in the destination's direction.
+ *  -1 if none (express connects only lobby floors, GDD §7). */
+function expressStop(lobbies: number[], sh: ElevatorShaft, from: number, dest: number): number {
+  let best = -1;
+  for (const lf of lobbies) {
+    if (lf < sh.lowFloor || lf > sh.highFloor) continue;
+    if (dest > from ? lf > from : lf < from) {
+      if (best < 0 || Math.abs(dest - lf) < Math.abs(dest - best)) best = lf;
+    }
+  }
+  return best;
 }
 
 /** Reset an agent's current leg so the walking logic re-plans it. */
@@ -299,10 +313,21 @@ function planNextLeg(state: SimState, agent: Agent): void {
     }
   }
 
+  // Express elevators (if any) stop only at lobby floors, so a rider must
+  // both board at a lobby and alight at one — computed against this set.
+  const lobbies = state.shafts.some((s) => s.type === 'express') ? lobbyFloors(state) : null;
+
   for (const sh of state.shafts) {
-    if (sh.service && !canUseServiceShaft(agent.role)) continue;
+    if (sh.type === 'service' && !canUseServiceShaft(agent.role)) continue;
     if (from < sh.lowFloor || from > sh.highFloor) continue;
-    const to = Math.max(sh.lowFloor, Math.min(sh.highFloor, dest));
+    let to: number;
+    if (sh.type === 'express') {
+      if (!lobbies || !lobbies.includes(from)) continue; // board express only at a lobby
+      to = expressStop(lobbies, sh, from, dest);
+      if (to < 0) continue;
+    } else {
+      to = Math.max(sh.lowFloor, Math.min(sh.highFloor, dest));
+    }
     if (to === from) continue; // this shaft can't move us closer
     const queue = to > from ? sh.queueUp[from] : sh.queueDown[from];
     const waiting = queue.length + inboundFor(state)[sh.id * state.floors + from];

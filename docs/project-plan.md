@@ -2,13 +2,13 @@
 
 > **Living document — update with every commit.** After each commit: check off completed work, adjust the remaining-work list, and record any new decisions in the log below. This is the first thing to read in a new session to know where the project stands. The full spec is [game-design-document.md](game-design-document.md); rationale is in [simtower-research-brief.md](simtower-research-brief.md).
 
-**Last updated:** 2026-07-08 (runtime tuning layer + local admin tuning panel)
+**Last updated:** 2026-07-08 (player elevator placement + types/rules; New Game reset)
 
 ---
 
 ## Where we are
 
-**M1 (vertical slice) is functionally complete** — the game is playable: build/bulldoze, a working 1★→2★ economy, tenant satisfaction driven by stress, a fully deep-linked inspector, local save/load, and a first pixel-art rendering pass over every core facility. The admin tuning groundwork was pulled forward: every gameplay number now lives in `state.tuning` (changeable in-game via a ⚙ tuning panel, replay-safe), with backend persistence still to come in M3/M4. **55 tests passing.** All that's left of M1 is the exit-criterion playtest.
+**M1 (vertical slice) is functionally complete** — the game is playable: build/bulldoze, a working 1★→2★ economy, tenant satisfaction driven by stress, a fully deep-linked inspector, local save/load, and a first pixel-art rendering pass over every core facility. Two systems were pulled forward from later milestones: the **admin tuning layer** (every gameplay number lives in `state.tuning`, editable in-game via the ⚙ panel, replay-safe) and the **full elevator transit model** (player-placed standard/service/express shafts with sky-lobby zones and placement rules — GDD §7). **63 tests passing.** All that's left of M1 is the exit-criterion playtest.
 
 ## Roadmap (GDD §14)
 
@@ -24,6 +24,7 @@
   - [x] Pixel-art pass on core facility set (step 9): `debugRenderer.ts` → `renderer.ts` — per-kind facades (office windows, condo curtains, fast food awning, hotel window+dirty tick, housekeeping/security signage, lobby checkerboard), blocky staircase, parted elevator doors, two-tone agent sprites. Hit-testing geometry untouched.
   - [ ] Exit playtest: 30-min unaided stranger test ← next up
 - [ ] **M2 — Full ladder**: all facilities, express/service elevators, events, economy tuning, star ladder to TOWER. Sim moves into a Web Worker.
+  - [x] **Elevator transit model** (pulled forward 2026-07-08): three types — standard (intra-zone ≤30 floors), service (staff/housekeeping only), express (full height, stops only at lobby floors). Player places each at a chosen x via `placeShaft`; span derives from the lobby zone or full height. Sky lobbies placeable every 15 floors (`placeFacility` kind `lobby`) create new zones. Rules — min spacing, per-zone count, express count, height cap — all in `state.tuning`. Remaining express depth: express is not yet faster/higher-capacity than standard (GDD §7 "huge capacity") — differentiation is the lobby-only stop pattern for now; add per-type speed/capacity when tuning the ladder.
   - [ ] **Facility interdependency web** — broaden the demand chains beyond what M1 proved (offices→fast food lunches, hotels→housekeeping, fast food noise→condos): residents and hotel guests generate evening meal/shopping demand (restaurant, retail, cinema + shopper role, 3★); facilities generate rubbish needing basement recycling, else garbage-truck noise (4★); service elevators carry staff/housekeeping/garbage; failed-service stress (couldn't reach lunch, no parking); medical center as stress relief; parking easing lobby congestion. The architecture already supports this — each new dependency is a catalog row + a schedule rule, not engine work.
 - [ ] **M3 — Platform**: accounts, Paddle checkout, server saves, entitlements, demo slice, marketing site. Sim runs server-side for validation.
   - [ ] **Real art pass** — replaces the M1 procedural Canvas2D facades with purchased/contracted pixel art (GDD's original solo-risk mitigation, deferred out of M1). Blocked on trademark clearance (done) and a settled visual style.
@@ -38,6 +39,7 @@
 
 One line per commit (newest first), so a new session can trace how we got here. New entries are dated, not hashed — an entry ships inside the commit it describes, so it can't know its own hash (`git log` has them).
 
+- 2026-07-08 — Player elevator placement + full transit model (pulled forward from M2): `service` bool → `type` (standard/service/express); new `placeShaft` action places at a chosen x with span derived from the lobby zone (express = full height, stops only at lobby floors); sky lobbies placeable every 15 floors open new zones; rules (min spacing, per-zone/express counts, height cap) all tunable; HUD gains placement modes + a New Game reset; base tower grew to 21 floors/1080 agents so a sky lobby fits. SAVE_VERSION → 3. 63 tests, bench ~105k ticks/sec
 - 2026-07-08 — Runtime tuning layer + admin panel: all gameplay numbers moved into `state.tuning` (new `src/sim/tuning.ts` schema — 33 scalars + 7 per-facility fields), changed via the recorded `setTuning` action; ⚙ tuning panel in the HUD edits them live and can save new-game defaults to localStorage; state hash + saves pin tuning (SAVE_VERSION → 2, old saves invalid); 55 tests, bench ~110k ticks/sec
 - 2026-07-07 — Scoped the M2 facility interdependency web (evening food/shopping demand, rubbish→recycling, failed-service stress) and added an M4 admin tuning interface (web UI over catalog/constants tunables, backend-persisted, determinism-safe) for playtesting refinement
 - 2026-07-07 — Confirmed a real (purchased/contracted) art pass is required before launch — the M1 procedural pass is dev/placeholder only. Tracked as a bundle with the login and menu systems under M3.
@@ -79,6 +81,7 @@ Decisions that shape work across sessions. Product/business decisions are canoni
 - 2026-07-07 — The M1 pixel-art pass is confirmed placeholder, not launch-final. A real (purchased/contracted) art pass is required before launch and is tracked under M3 as one bundle alongside the login/account system and the menu/UI system — all three are "wrap the sim in a shippable product" work, sequenced and scoped together rather than picked up independently.
 - 2026-07-07 — An admin tuning interface (M4) will manage gameplay tunables (costs, wages, speeds, radii, thresholds) via a backend-persisted web UI instead of code edits. Consequence for earlier milestones: tunables should migrate from hardcoded constants toward a loadable config object sooner rather than later, and saves must pin the tuning version they were played with to keep replay determinism.
 - 2026-07-08 — Tuning architecture (implemented): gameplay numbers live in `state.tuning` (plain data inside the snapshot, hashed); `constants.ts`/`catalog.ts` remain the documented defaults; changes only via the validated all-or-nothing `setTuning` action (recorded in the action log); structural values (timebase, geometry, 8-car cap, stress scale) deliberately NOT tunable. Local admin panel pulled forward from M4 (open question 4 → resolved yes); M4 keeps only the backend-persistence half. SAVE_VERSION bumped to 2 — pre-tuning saves are invalid, acceptable pre-release.
+- 2026-07-08 — Elevator placement rules vs. the "no hard elevator-count cap" guardrail: reconciled by framing the count rules as **spatial + tunable**, not arbitrary walls. Min-shaft-spacing is a pure spatial constraint (GDD §7 endorses spatial limits); the per-zone and express counts default high and tune down for playtests, so the real limits stay cost + spacing + rentable space. Standard/service tie to one lobby zone (≤30 floors); express is full-height and stops only at lobby floors — a genuine tradeoff, not a strictly-better standard, which required making sky lobbies placeable (every 15 floors) so express has zones to connect. Base tower grew to 21 floors so a sky lobby fits in the harness.
 
 ## Open questions
 

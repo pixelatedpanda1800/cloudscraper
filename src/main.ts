@@ -53,15 +53,18 @@ function loadSavedTuningDefaults(): TuningPatch | undefined {
   }
 }
 
-let state = buildScenario({
+// 20 office floors × 9 offices × 6 workers = 1,080 agents (≈ the M0 exit load),
+// and 21 floors tall so a sky lobby fits at floor 15 — enough to exercise
+// lobby zones and express elevators (GDD §7).
+const SCENARIO = {
   seed: 20260706,
-  officeFloors: 14,
+  officeFloors: 20,
   shafts: 6,
   carsPerShaft: 3,
-  officesPerFloor: 12,
-  tuning: loadSavedTuningDefaults(),
-});
-// 14 floors × 12 offices × 6 workers = 1,008 agents — the M0 exit-criteria load.
+  officesPerFloor: 9,
+} as const;
+
+let state = buildScenario({ ...SCENARIO, tuning: loadSavedTuningDefaults() });
 
 const actionLog: LoggedAction[] = [];
 function doAction(action: Action): void {
@@ -104,7 +107,8 @@ for (const s of [0.5, 1, 2, 4, 8, 32]) {
 
 // Build modes: clicks on the canvas either inspect, place something, or bulldoze.
 type FacilityKind = keyof typeof CATALOG;
-type BuildMode = 'inspect' | FacilityKind | 'stair' | 'demolish';
+type ShaftMode = 'shaft-standard' | 'shaft-service' | 'shaft-express';
+type BuildMode = 'inspect' | FacilityKind | 'stair' | 'demolish' | ShaftMode | 'skylobby';
 let buildMode: BuildMode = 'inspect';
 const modeButtons = new Map<BuildMode, HTMLButtonElement>();
 function setMode(m: BuildMode): void {
@@ -112,18 +116,23 @@ function setMode(m: BuildMode): void {
   for (const [mode, btn] of modeButtons) btn.classList.toggle('active', mode === buildMode);
 }
 function modeLabel(mode: BuildMode): string {
+  const k = (n: number) => `$${Math.round(n / 1000)}k`;
   if (mode === 'demolish') return 'bulldoze';
-  if (mode === 'stair') return `+ stairs ($${state.tuning.stairCost / 1000}k)`;
+  if (mode === 'stair') return `+ stairs (${k(state.tuning.stairCost)})`;
+  if (mode === 'shaft-standard') return `+ elevator (${k(state.tuning.shaftCost)})`;
+  if (mode === 'shaft-service') return `+ service elev (${k(state.tuning.shaftCostService)})`;
+  if (mode === 'shaft-express') return `+ express elev (${k(state.tuning.shaftCostExpress)})`;
+  if (mode === 'skylobby') return `+ sky lobby (${k(state.tuning.skyLobbyCost)}, every ${state.tuning.skyLobbyInterval}F)`;
   if (mode === 'inspect') return 'inspect';
   const def = CATALOG[mode];
   const cost = state.tuning.facilities[mode].cost;
-  return `+ ${mode} ($${cost / 1000}k${def.minStar > 1 ? `, ${def.minStar}★` : ''})`;
+  return `+ ${mode} (${k(cost)}${def.minStar > 1 ? `, ${def.minStar}★` : ''})`;
 }
 const buildModes: BuildMode[] = (
   Object.values(CATALOG)
     .filter((d) => d.buildable)
     .map((d) => d.kind) as BuildMode[]
-).concat(['stair', 'demolish']);
+).concat(['shaft-standard', 'shaft-service', 'shaft-express', 'skylobby', 'stair', 'demolish']);
 for (const mode of buildModes) {
   const b = document.createElement('button');
   b.textContent = modeLabel(mode);
@@ -163,6 +172,27 @@ function applySave(file: NonNullable<Awaited<ReturnType<typeof loadNewest>>>): v
   if (tuningPanel.classList.contains('open')) renderTuningPanel();
 }
 
+// New Game: reset to the base scenario (with any saved tuning defaults). A
+// testing convenience — wipes the current tower and action log but keeps the
+// admin panel's persisted new-game defaults.
+const newGameBtn = document.createElement('button');
+newGameBtn.textContent = 'New Game';
+newGameBtn.onclick = () => {
+  state = buildScenario({ ...SCENARIO, tuning: loadSavedTuningDefaults() });
+  actionLog.length = 0;
+  lastDay = dayOf(state.tick);
+  sel.agentId = null;
+  sel.shaftId = null;
+  sel.facilityId = null;
+  paused = false;
+  pauseBtn.textContent = 'Pause';
+  sizeCanvas(canvas, state);
+  refreshBuildLocks();
+  renderPanel();
+  if (tuningPanel.classList.contains('open')) renderTuningPanel();
+  saveInfo.textContent = ' new game';
+};
+
 const saveBtn = document.createElement('button');
 saveBtn.textContent = 'Save';
 saveBtn.onclick = () => {
@@ -184,7 +214,7 @@ loadBtn.onclick = () => {
     })
     .catch(() => { saveInfo.textContent = ' load failed'; });
 };
-hud.append(saveBtn, loadBtn, saveInfo);
+hud.append(newGameBtn, saveBtn, loadBtn, saveInfo);
 
 // ---------- Admin tuning panel (playtest tool; M4 grows this a backend) ----------
 // Edits apply through the setTuning action, so they land in the action log
@@ -333,11 +363,36 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- Canvas clicks: build, bulldoze, or inspect ----------
+const SHAFT_MODE_TYPE: Record<ShaftMode, 'standard' | 'service' | 'express'> = {
+  'shaft-standard': 'standard',
+  'shaft-service': 'service',
+  'shaft-express': 'express',
+};
+
 canvas.addEventListener('click', (e) => {
   const r = canvas.getBoundingClientRect();
   const px = e.clientX - r.left;
   const py = e.clientY - r.top;
 
+  if (buildMode === 'shaft-standard' || buildMode === 'shaft-service' || buildMode === 'shaft-express') {
+    // Player picks the x (where capacity is needed) and the anchor floor;
+    // the sim derives the span from the lobby zone (or full height for express)
+    // and enforces the placement rules.
+    const floor = canvasToFloor(canvas.height, py);
+    const x = Math.max(0, Math.min(LOT_WIDTH - 3, Math.round(canvasToTileX(px))));
+    const before = actionLog.length;
+    doAction({ type: 'placeShaft', shaftType: SHAFT_MODE_TYPE[buildMode], x, floor });
+    saveInfo.textContent = actionLog.length > before ? ' shaft placed' : ' placement blocked (rules/funds)';
+    return;
+  }
+  if (buildMode === 'skylobby') {
+    const floor = canvasToFloor(canvas.height, py);
+    const before = actionLog.length;
+    doAction({ type: 'placeFacility', kind: 'lobby', floor, x: 0 });
+    saveInfo.textContent =
+      actionLog.length > before ? ' sky lobby placed' : ` sky lobby needs a clear floor on a ×${state.tuning.skyLobbyInterval} level`;
+    return;
+  }
   if (buildMode !== 'inspect' && buildMode !== 'stair' && buildMode !== 'demolish') {
     const w = CATALOG[buildMode].width;
     const floor = canvasToFloor(canvas.height, py);
@@ -508,12 +563,17 @@ function renderPanel(): void {
         ? `${(shaft.waitTicksToday / shaft.boardedToday / TICKS_PER_SECOND).toFixed(0)}s over ${shaft.boardedToday} riders`
         : '—';
     panel.innerHTML =
-      `<h3>Shaft #${shaft.id}${shaft.service ? ' (service)' : ''}</h3>` +
+      `<h3>Shaft #${shaft.id} (${shaft.type})</h3>` +
       kv('Cars', String(shaft.cars.length)) +
       kv('Riding', String(riding)) +
       kv('Queued', String(queued)) +
       kv('Avg wait today', avgWait) +
-      kv('Serves', `floors ${shaft.lowFloor}–${shaft.highFloor}`);
+      kv(
+        'Serves',
+        shaft.type === 'express'
+          ? `lobbies only, F${shaft.lowFloor}–${shaft.highFloor}`
+          : `floors ${shaft.lowFloor}–${shaft.highFloor}`,
+      );
     const addCar = document.createElement('button');
     addCar.textContent = '+ car';
     addCar.disabled = shaft.cars.length >= 8;
@@ -536,16 +596,8 @@ function renderPanel(): void {
 
   panel.innerHTML =
     `<h3>Inspector</h3>` +
-    `<div class="hint">Click a person, shaft, or unit to inspect it.</div>`;
-  const addShaft = document.createElement('button');
-  addShaft.textContent = '+ shaft';
-  addShaft.onclick = () => { doAction({ type: 'addShaft' }); renderPanel(); };
-  panel.append(addShaft);
-  const addService = document.createElement('button');
-  addService.textContent = '+ service shaft (2★)';
-  addService.disabled = state.star < 2;
-  addService.onclick = () => { doAction({ type: 'addShaft', service: true }); renderPanel(); };
-  panel.append(addService);
+    `<div class="hint">Click a person, shaft, or unit to inspect it.</div>` +
+    `<div class="hint">Elevators: pick a type up top (standard / service / express), then click where on a floor to place it. Standard &amp; service serve one lobby zone; express spans the tower, stopping only at lobby floors. Add a sky lobby (every ${state.tuning.skyLobbyInterval} floors) to open a new zone.</div>`;
   const logInfo = document.createElement('div');
   logInfo.className = 'hint';
   logInfo.textContent = `${actionLog.length} actions logged this session`;

@@ -34,6 +34,6 @@ TypeScript strict; no classes in sim state (plain data + functions); per-facilit
 ## Design guardrails from the GDD
 
 - Stress is the single legibility currency; individual visible sims are the emotional core — never aggregate them away.
-- No hard elevator-count caps (economic/spatial limits instead); 8 cars/shaft max is faithful and stays.
+- Elevators (GDD §7): three types — standard (intra-zone, ≤30 floors), service (staff/housekeeping only), express (full height, stops only at lobby floors = ground + sky lobbies every 15). Player places each at a chosen x via `placeShaft`; span is derived from the lobby zone (or full height for express). Placement rules — min horizontal spacing, per-zone count, express count, height cap — all live in `state.tuning`. Per the "no hard count cap" guardrail, the count caps default high and act as a tunable safety limit; the real constraints are cost + spacing + rentable space. 8 cars/shaft max is faithful and stays.
 - Every complaint/metric must be inspectable to its cause (Inspector pattern).
 - Pacing rule: player affords something meaningful every 5–10 min at 1×.

@@ -71,8 +71,27 @@ export const ELEVATOR_SPEED = 0.5; // floors per tick
 export const ELEVATOR_CAPACITY = 20;
 export const DOOR_BASE_TICKS = 10; // open/close overhead per stop
 export const DOOR_PER_PASSENGER_TICKS = 1;
-export const MAX_SPAN_FLOORS = 30; // standard elevator limit (GDD §7)
-export const MAX_CARS_PER_SHAFT = 8; // faithful to the original
+export const MAX_SPAN_FLOORS = 30; // scenario floor cap; also the standard-elevator span default
+export const MAX_CARS_PER_SHAFT = 8; // faithful to the original (design guardrail — stays)
+
+/** Elevator placement rules (GDD §7). Defaults; live values are in
+ *  state.tuning (tuning.ts) so they can be tuned per-playtest.
+ *
+ *  Types: standard (intra-zone workhorse, ≤30 floors, ≤8 cars), service
+ *  (staff/housekeeping only, ≤30 floors), express (full height, stops only at
+ *  lobby floors — ground + sky lobbies). The guardrail is "no hard count cap,
+ *  economic/spatial limits instead": the primary constraints are cost + the
+ *  min-spacing rule + rentable floor space, so the per-zone/express counts
+ *  below default high and act as a tunable safety limit, not an arbitrary wall. */
+export const MAX_STANDARD_SPAN = 30; // floors a standard shaft may cover (GDD §7)
+export const MAX_SERVICE_SPAN = 30;
+export const MIN_SHAFT_SPACING = 5; // min tile gap between adjacent shaft centers (spatial rule)
+export const MAX_SHAFTS_PER_ZONE = 12; // standard+service shafts per lobby-to-lobby zone (safety cap)
+export const MAX_EXPRESS_SHAFTS = 4; // express shafts tower-wide (they're huge/expensive)
+export const SKY_LOBBY_INTERVAL = 15; // a sky lobby may sit on each multiple of this (GDD §7: every 15th)
+export const SHAFT_COST_SERVICE = 150_000; // service shaft (cheaper — staff only, lower traffic)
+export const SHAFT_COST_EXPRESS = 400_000; // express shaft (GDD §7: high cost, huge capacity)
+export const SKY_LOBBY_COST = 250_000; // placing a sky lobby (full-width transfer floor)
 
 /** Economy (GDD §4, §8). Per-facility numbers (cost, rent, width, staffing)
  *  live in the facility catalog (catalog.ts); only economy-wide tunables stay

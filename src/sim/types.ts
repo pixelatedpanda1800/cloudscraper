@@ -102,6 +102,12 @@ export interface Agent {
   leaveTick: number;
 }
 
+/** Elevator kinds (GDD §7). standard: intra-zone workhorse. service:
+ *  staff/housekeeping only. express: full height, stops only at lobby floors
+ *  (ground + sky lobbies). Fixed order — hash.ts indexes into it. */
+export type ShaftType = 'standard' | 'service' | 'express';
+export const SHAFT_TYPES: ShaftType[] = ['standard', 'service', 'express'];
+
 export type CarState = 'idle' | 'moving' | 'doors';
 
 export interface ElevatorCar {
@@ -119,9 +125,8 @@ export interface ElevatorShaft {
   lowFloor: number;
   highFloor: number;
   cars: ElevatorCar[]; // SimTower allowed up to 8 cars per shaft
-  /** Service shafts carry staff/housekeeping only (GDD §7), keeping workers
-   *  out of guest traffic. */
-  service: boolean;
+  /** standard / service (staff-only) / express (lobby-floors-only). GDD §7. */
+  type: ShaftType;
   builtTick: number; // when placed; drives the demolish-refund window (GDD §9)
   cost: number; // what was actually paid (0 for scenario-built)
   /** Per-shaft diagnostics (GDD §7), reset at midnight: what complaint

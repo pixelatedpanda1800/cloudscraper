@@ -153,7 +153,7 @@ describe('star ladder & 2★ content (GDD §6)', () => {
     applyAction(s, { type: 'placeFacility', kind: 'housekeeping', floor: 1, x: 200 });
     applyAction(s, { type: 'addShaft', service: true });
     const service = s.shafts[s.shafts.length - 1];
-    expect(service.service).toBe(true);
+    expect(service.type).toBe('service');
     const allowed = new Set(['staff', 'housekeeper']);
     let sawServiceRider = false;
     for (let t = 0; t < at(1, 0); t += 50) {

@@ -1,4 +1,5 @@
 import { FACILITY_KINDS, FACILITY_TUNING_FIELDS, TUNING_FIELDS } from './tuning';
+import { SHAFT_TYPES } from './types';
 import type { SimState } from './types';
 
 /** FNV-1a over the numerically significant sim state. Two states with equal
@@ -69,7 +70,9 @@ export function hashState(state: SimState): number {
   for (const s of state.shafts) {
     mix(s.id);
     mix(s.x);
-    mix(s.service ? 1 : 0);
+    mix(s.lowFloor);
+    mix(s.highFloor);
+    mix(SHAFT_TYPES.indexOf(s.type));
     mix(s.cars.length);
     for (const car of s.cars) {
       mix(car.pos);

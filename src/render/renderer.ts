@@ -298,19 +298,23 @@ export function render(
     ctx.stroke();
   }
 
-  // Shafts, cars, queue counts (service shafts tinted green)
+  // Shafts, cars, queue counts. Standard = slate, service = green,
+  // express = amber (full-height, lobby stops only).
   for (const shaft of state.shafts) {
     const x = tx(shaft.x) - 2;
     const shaftW = 5 * SCALE_X * 0.6;
     const topY = floorY(shaft.highFloor);
     const botY = floorY(shaft.lowFloor) + FLOOR_H;
-    ctx.fillStyle = shaft.service ? '#16241c' : '#151a24';
+    const fill = shaft.type === 'service' ? '#16241c' : shaft.type === 'express' ? '#2a2410' : '#151a24';
+    const edge = shaft.type === 'service' ? '#4a7055' : shaft.type === 'express' ? '#b89020' : '#4a5570';
+    const rail = shaft.type === 'service' ? '#2f4a37' : shaft.type === 'express' ? '#5a4a18' : '#2a3345';
+    ctx.fillStyle = fill;
     ctx.fillRect(x, topY, shaftW, botY - topY);
-    ctx.strokeStyle = shaft.id === sel.shaftId ? '#e8c860' : shaft.service ? '#4a7055' : '#4a5570';
+    ctx.strokeStyle = shaft.id === sel.shaftId ? '#e8c860' : edge;
     ctx.strokeRect(x + 0.5, topY + 0.5, shaftW - 1, botY - topY - 1);
 
     // Rail ticks at each floor boundary — reads as a shaft frame, not a void.
-    ctx.strokeStyle = shaft.service ? '#2f4a37' : '#2a3345';
+    ctx.strokeStyle = rail;
     for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
       const fy = floorY(f) + FLOOR_H;
       ctx.beginPath();
