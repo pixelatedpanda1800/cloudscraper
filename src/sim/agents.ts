@@ -331,11 +331,12 @@ function planNextLeg(state: SimState, agent: Agent): void {
     if (to === from) continue; // this shaft can't move us closer
     const queue = to > from ? sh.queueUp[from] : sh.queueDown[from];
     const waiting = queue.length + inboundFor(state)[sh.id * state.floors + from];
+    const rideSpeed = sh.type === 'express' ? t.elevatorSpeed * t.expressSpeedMultiplier : t.elevatorSpeed;
     const cost =
       Math.abs(agent.x - sh.x) / t.walkSpeed +
       t.estElevatorWaitBase +
       waiting * t.estElevatorWaitPerQueued +
-      Math.abs(to - from) / t.elevatorSpeed +
+      Math.abs(to - from) / rideSpeed +
       Math.abs(dest - to) * t.estRemainingFloor;
     if (cost < bestCost) {
       bestCost = cost;

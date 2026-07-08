@@ -63,8 +63,11 @@ describe('simulation sanity', () => {
     for (let i = 0; i < 5000; i++) {
       tick(s);
       for (const shaft of s.shafts) {
+        const cap =
+          s.tuning.elevatorCapacity *
+          (shaft.type === 'express' ? s.tuning.expressCapacityMultiplier : 1);
         for (const car of shaft.cars) {
-          expect(car.passengers.length).toBeLessThanOrEqual(20);
+          expect(car.passengers.length).toBeLessThanOrEqual(cap);
           expect(car.pos).toBeGreaterThanOrEqual(shaft.lowFloor - 1e-9);
           expect(car.pos).toBeLessThanOrEqual(shaft.highFloor + 1e-9);
         }

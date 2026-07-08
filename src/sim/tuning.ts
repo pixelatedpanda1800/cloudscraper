@@ -9,6 +9,8 @@ import {
   EAT_IN_PROB,
   ELEVATOR_CAPACITY,
   ELEVATOR_SPEED,
+  EXPRESS_CAPACITY_MULTIPLIER,
+  EXPRESS_SPEED_MULTIPLIER,
   EST_ELEVATOR_WAIT_BASE,
   EST_ELEVATOR_WAIT_PER_QUEUED,
   EST_REMAINING_FLOOR,
@@ -117,6 +119,8 @@ export interface Tuning {
   // Elevators
   elevatorSpeed: number; // floors per tick
   elevatorCapacity: number;
+  expressSpeedMultiplier: number; // express car speed = elevatorSpeed × this
+  expressCapacityMultiplier: number; // express car capacity = elevatorCapacity × this
   doorBaseTicks: number;
   doorPerPassengerTicks: number;
   // Progression
@@ -179,6 +183,8 @@ export const TUNING_FIELDS: readonly TuningFieldDef[] = [
   { key: 'estRemainingFloor', group: 'Routing & stairs', label: 'Est. cost per remaining floor', min: 0 },
   { key: 'elevatorSpeed', group: 'Elevators', label: 'Elevator speed (floors/tick)', min: 0.01 },
   { key: 'elevatorCapacity', group: 'Elevators', label: 'Car capacity', min: 1, integer: true },
+  { key: 'expressSpeedMultiplier', group: 'Elevators', label: 'Express speed ×', min: 1 },
+  { key: 'expressCapacityMultiplier', group: 'Elevators', label: 'Express capacity ×', min: 1 },
   { key: 'doorBaseTicks', group: 'Elevators', label: 'Door open/close overhead (ticks)', min: 1, integer: true },
   { key: 'doorPerPassengerTicks', group: 'Elevators', label: 'Door ticks per passenger', min: 0 },
   { key: 'star2Pop', group: 'Progression', label: 'Population for 2★', min: 1, integer: true },
@@ -258,6 +264,8 @@ export function defaultTuning(): Tuning {
     estRemainingFloor: EST_REMAINING_FLOOR,
     elevatorSpeed: ELEVATOR_SPEED,
     elevatorCapacity: ELEVATOR_CAPACITY,
+    expressSpeedMultiplier: EXPRESS_SPEED_MULTIPLIER,
+    expressCapacityMultiplier: EXPRESS_CAPACITY_MULTIPLIER,
     doorBaseTicks: DOOR_BASE_TICKS,
     doorPerPassengerTicks: DOOR_PER_PASSENGER_TICKS,
     star2Pop: STAR2_POP,

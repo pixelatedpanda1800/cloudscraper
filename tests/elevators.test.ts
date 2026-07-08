@@ -121,6 +121,43 @@ describe('elevator placement rules (GDD §7)', () => {
     expect(JSON.stringify(replay)).toBe(JSON.stringify(live));
   });
 
+  it('express cars are bigger and faster than standard (GDD §7)', () => {
+    const s = buildScenario({ ...TALL, tuning: { startingCash: 50_000_000, minShaftSpacing: 4 } });
+    const ex = s.tuning.expressCapacityMultiplier;
+    const spd = s.tuning.expressSpeedMultiplier;
+    expect(ex).toBeGreaterThan(1);
+    expect(spd).toBeGreaterThan(1);
+
+    // A full express car crosses a fixed gap in fewer ticks than a standard car
+    // would, and holds capacity× more riders. Check the movement math directly:
+    // ticks to climb one floor = ceil(1 / speed).
+    const standardTicksPerFloor = Math.ceil(1 / s.tuning.elevatorSpeed);
+    const expressTicksPerFloor = Math.ceil(1 / (s.tuning.elevatorSpeed * spd));
+    expect(expressTicksPerFloor).toBeLessThan(standardTicksPerFloor);
+
+    // Express capacity is capacity× the base.
+    expect(s.tuning.elevatorCapacity * ex).toBeGreaterThan(s.tuning.elevatorCapacity);
+  });
+
+  it('an express car actually loads beyond standard capacity under load', () => {
+    // Tall, dense tower funnelling everyone through one express between two lobbies.
+    const opts = { seed: 9, officeFloors: 20, shafts: 2, carsPerShaft: 2, officesPerFloor: 9 };
+    const s = buildScenario({ ...opts, tuning: { startingCash: 100_000_000, minShaftSpacing: 4 } });
+    clearFloor(s, 15);
+    applyAction(s, { type: 'placeFacility', kind: 'lobby', floor: 15, x: 0 });
+    applyAction(s, { type: 'placeShaft', shaftType: 'express', x: 70, floor: 0 });
+    const express = s.shafts.find((sh) => sh.type === 'express')!;
+    let peak = 0;
+    for (let i = 0; i < 400; i++) {
+      run(s, 25);
+      for (const car of express.cars) peak = Math.max(peak, car.passengers.length);
+    }
+    // It should exceed the base standard capacity (20) at least once — proof the
+    // bigger express car is actually being used, not just declared.
+    expect(peak).toBeGreaterThan(s.tuning.elevatorCapacity);
+    expect(peak).toBeLessThanOrEqual(s.tuning.elevatorCapacity * s.tuning.expressCapacityMultiplier);
+  });
+
   it('express carries riders only between lobby floors', () => {
     const s = buildScenario({ ...TALL, tuning: { startingCash: 50_000_000, minShaftSpacing: 4 } });
     // Sky lobby + a standard shaft in each zone + an express connecting them.

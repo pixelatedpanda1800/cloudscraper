@@ -93,6 +93,15 @@ export const SHAFT_COST_SERVICE = 150_000; // service shaft (cheaper — staff o
 export const SHAFT_COST_EXPRESS = 400_000; // express shaft (GDD §7: high cost, huge capacity)
 export const SKY_LOBBY_COST = 250_000; // placing a sky lobby (full-width transfer floor)
 
+/** Express elevators are the "high cost, huge capacity" tier (GDD §7). They
+ *  differ from standard cars by these multipliers on the base capacity/speed:
+ *  ×3 capacity (20 → 60 riders/car) reads as "huge" without letting a single
+ *  express absorb a tower's whole inter-lobby flow, and ×2 speed (0.5 → 1.0
+ *  floors/tick) makes the express run visibly quicker on top of skipping every
+ *  non-lobby stop. Both are tunable. */
+export const EXPRESS_CAPACITY_MULTIPLIER = 3;
+export const EXPRESS_SPEED_MULTIPLIER = 2;
+
 /** Economy (GDD §4, §8). Per-facility numbers (cost, rent, width, staffing)
  *  live in the facility catalog (catalog.ts); only economy-wide tunables stay
  *  here. A quarter is 3 sim-days ≈ 18 real minutes at 1× — the original's

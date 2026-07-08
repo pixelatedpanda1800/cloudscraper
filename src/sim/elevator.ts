@@ -6,6 +6,19 @@ import type { Agent, ElevatorCar, ElevatorShaft, SimState } from './types';
  *  Everything iterates in fixed order: shafts by index, cars by index.
  *  Speed/capacity/door timings come from state.tuning (tuning.ts). */
 
+/** Per-car capacity/speed: express cars are bigger and faster (GDD §7 "huge
+ *  capacity"), scaled off the base values by the express multipliers. */
+function carCapacity(state: SimState, shaft: ElevatorShaft): number {
+  return shaft.type === 'express'
+    ? state.tuning.elevatorCapacity * state.tuning.expressCapacityMultiplier
+    : state.tuning.elevatorCapacity;
+}
+function carSpeed(state: SimState, shaft: ElevatorShaft): number {
+  return shaft.type === 'express'
+    ? state.tuning.elevatorSpeed * state.tuning.expressSpeedMultiplier
+    : state.tuning.elevatorSpeed;
+}
+
 function hasCallAt(shaft: ElevatorShaft, floor: number, dir: -1 | 1): boolean {
   const q = dir === 1 ? shaft.queueUp[floor] : shaft.queueDown[floor];
   return q !== undefined && q.length > 0;
@@ -40,7 +53,7 @@ function nextStopInDir(
       if (best === null || (dir === 1 ? p.dest < best : p.dest > best)) best = p.dest;
     }
   }
-  const hasRoom = car.passengers.length < state.tuning.elevatorCapacity;
+  const hasRoom = car.passengers.length < carCapacity(state, shaft);
   if (hasRoom) {
     for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
       if (dir === 1 ? f <= from : f >= from) continue;
@@ -88,7 +101,8 @@ function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, fl
   }
   if (dir !== 0) {
     const queue = dir === 1 ? shaft.queueUp[floor] : shaft.queueDown[floor];
-    while (queue.length > 0 && car.passengers.length < state.tuning.elevatorCapacity) {
+    const cap = carCapacity(state, shaft);
+    while (queue.length > 0 && car.passengers.length < cap) {
       const agentId = queue.shift()!;
       const agent = state.agents[agentId];
       // Ride to the current leg's floor — with transfers this may not be the
@@ -124,7 +138,7 @@ function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void 
 
   if (car.state === 'moving') {
     const d = car.target - car.pos;
-    const step = Math.sign(d) * Math.min(Math.abs(d), state.tuning.elevatorSpeed);
+    const step = Math.sign(d) * Math.min(Math.abs(d), carSpeed(state, shaft));
     car.pos += step;
     if (Math.abs(car.target - car.pos) < 1e-9) {
       openDoorsAt(state, shaft, car, car.target);

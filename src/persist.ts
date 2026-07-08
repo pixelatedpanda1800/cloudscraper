@@ -7,11 +7,11 @@ import type { LoggedAction, SimState } from './sim/sim';
  *  src/sim/ — the sim never touches browser APIs or wall-clock time; the
  *  timestamps here are UI metadata only. */
 
-// v2: SimState gained `tuning`. v3: shafts gained a `type` (standard/service/
-// express) replacing the `service` bool, per-shaft spans vary, and tuning
-// gained the elevator placement rules — all covered by the hash, so older
-// saves can't be verified and are treated as invalid.
-export const SAVE_VERSION = 3;
+// v2: SimState gained `tuning`. v3: shafts gained a `type` + varying spans and
+// tuning gained the placement rules. v4: tuning gained the express speed/
+// capacity multipliers. Each is covered by the hash, so older saves can't be
+// verified and are treated as invalid.
+export const SAVE_VERSION = 4;
 
 export interface SaveFile {
   version: number;
