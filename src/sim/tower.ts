@@ -1,6 +1,8 @@
 import { CATALOG } from './catalog';
-import { LOT_WIDTH, MAX_SPAN_FLOORS, SAT_INITIAL, STAR2_POP, STARTING_CASH } from './constants';
+import { LOT_WIDTH, MAX_SPAN_FLOORS } from './constants';
 import { createRng } from './rng';
+import { applyTuningPatch, defaultTuning, validateTuningPatch } from './tuning';
+import type { TuningPatch } from './tuning';
 import type { Agent, ElevatorShaft, Facility, SimState, Stair } from './types';
 
 export interface ScenarioOptions {
@@ -9,6 +11,9 @@ export interface ScenarioOptions {
   shafts: number;
   carsPerShaft: number;
   officesPerFloor: number;
+  /** Optional tuning overrides baked into the new game's state (admin panel
+   *  "new-game defaults"). Invalid patches are a caller bug — we throw. */
+  tuning?: TuningPatch;
 }
 
 /** Deterministically build the M0 test tower: ground lobby + N office floors,
@@ -17,6 +22,13 @@ export function buildScenario(opts: ScenarioOptions): SimState {
   const floors = opts.officeFloors + 1;
   if (floors > MAX_SPAN_FLOORS) throw new Error(`M0 scenario limited to ${MAX_SPAN_FLOORS} floors`);
 
+  const tuning = defaultTuning();
+  if (opts.tuning) {
+    const err = validateTuningPatch(opts.tuning);
+    if (err !== null) throw new Error(`invalid scenario tuning: ${err}`);
+    applyTuningPatch(tuning, opts.tuning);
+  }
+
   const facilities: Facility[] = [];
   let fid = 0;
   const baseUnit = {
@@ -24,7 +36,7 @@ export function buildScenario(opts: ScenarioOptions): SimState {
     cost: 0,
     sold: false,
     noise: 0,
-    satisfaction: SAT_INITIAL,
+    satisfaction: tuning.satInitial,
     lowSatQuarters: 0,
     vacant: false,
     vacantSinceTick: 0,
@@ -81,7 +93,7 @@ export function buildScenario(opts: ScenarioOptions): SimState {
       if (x + office.width > LOT_WIDTH) break;
       const facility: Facility = { id: fid++, kind: 'office', floor: f, x, width: office.width, ...baseUnit };
       facilities.push(facility);
-      for (let w = 0; w < office.workers; w++) {
+      for (let w = 0; w < tuning.facilities.office.workers; w++) {
         agents.push({
           id: aid++,
           role: office.workerRole!,
@@ -120,10 +132,11 @@ export function buildScenario(opts: ScenarioOptions): SimState {
     tick: 0,
     seed: opts.seed,
     rng: createRng(opts.seed),
-    cash: STARTING_CASH,
+    cash: tuning.startingCash,
     // Big debug scenarios can start beyond the 2★ population gate.
-    star: agents.length >= STAR2_POP ? 2 : 1,
+    star: agents.length >= tuning.star2Pop ? 2 : 1,
     floors,
+    tuning,
     facilities,
     agents,
     shafts,

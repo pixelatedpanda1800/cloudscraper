@@ -1,6 +1,5 @@
 import { tickAgent } from './agents';
 import { dayOf, tickOfDay } from './clock';
-import { DAYS_PER_QUARTER } from './constants';
 import {
   collectDailySales,
   collectQuarterRent,
@@ -21,6 +20,15 @@ export type { UnitComplaint } from './economy';
 export { applyAction };
 export type { Action, LoggedAction } from './actions';
 export type { SimState, Agent, ElevatorShaft } from './types';
+export {
+  defaultTuning,
+  diffFromDefaults,
+  validateTuningPatch,
+  TUNING_FIELDS,
+  FACILITY_TUNING_FIELDS,
+  FACILITY_KINDS,
+} from './tuning';
+export type { Tuning, TuningPatch, FacilityTuning } from './tuning';
 
 /** Advance the simulation exactly one tick. Fixed iteration order (agents by
  *  index, shafts by index) is a determinism requirement — never reorder. */
@@ -39,10 +47,10 @@ export function tick(state: SimState): void {
     // digests the day's stress before quarterly consequences read it; sales
     // close; vacancies re-let; the star gate re-checks population. Quarter
     // boundary rent (GDD §8): day 0's midnight predates the 06:00 sim start,
-    // so the first collection is day DAYS_PER_QUARTER.
+    // so the first collection is day daysPerQuarter.
     updateDailySatisfaction(state);
     collectDailySales(state);
-    if (dayOf(state.tick) % DAYS_PER_QUARTER === 0) collectQuarterRent(state);
+    if (dayOf(state.tick) % state.tuning.daysPerQuarter === 0) collectQuarterRent(state);
     reletVacancies(state);
     updateStar(state);
   }

@@ -1,3 +1,4 @@
+import { FACILITY_KINDS, FACILITY_TUNING_FIELDS, TUNING_FIELDS } from './tuning';
 import type { SimState } from './types';
 
 /** FNV-1a over the numerically significant sim state. Two states with equal
@@ -22,6 +23,12 @@ export function hashState(state: SimState): number {
   mix(state.rng.s);
   mix(state.cash);
   mix(state.star);
+  // Tuning is part of the replay contract: a save must replay against the
+  // exact numbers it was played with. Fixed schema order (tuning.ts).
+  for (const def of TUNING_FIELDS) mix(state.tuning[def.key]);
+  for (const kind of FACILITY_KINDS) {
+    for (const def of FACILITY_TUNING_FIELDS) mix(state.tuning.facilities[kind][def.key]);
+  }
   mix(state.facilities.length);
   for (const f of state.facilities) {
     mix(f.id);

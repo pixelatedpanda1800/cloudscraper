@@ -1,42 +1,34 @@
 import { departTenants, spawnTenants } from './agents';
 import { CATALOG, tracksSatisfaction } from './catalog';
 import { tickOfDay } from './clock';
-import {
-  NOISE_RADIUS_TILES,
-  RELET_DAYS,
-  SAT_DAILY_ALPHA,
-  SAT_INITIAL,
-  SAT_LEAVE_BELOW,
-  SAT_LEAVE_QUARTERS,
-  STAR2_POP,
-  TICKS_PER_DAY,
-  TICKS_PER_HOUR,
-  VACANT_UPKEEP_PER_QUARTER,
-} from './constants';
+import { TICKS_PER_DAY, TICKS_PER_HOUR } from './constants';
 import type { Facility, SimState } from './types';
 
 /** Economy and consequence events driven by the sim clock (GDD §5, §8).
  *  Everything here is called from tick() at day/quarter boundaries — never
- *  from the UI — so replay reproduces it exactly. */
+ *  from the UI — so replay reproduces it exactly. Dollar amounts and
+ *  thresholds come from state.tuning (tuning.ts); whether a kind *tracks*
+ *  satisfaction stays a structural catalog property. */
 
 /** Quarterly money + tenancy consequences. Occupied units pay rent (negative
  *  rent = staff cost); vacant units bleed upkeep. Units below the leave
  *  threshold for two consecutive quarters lose their tenants (GDD §5). */
 export function collectQuarterRent(state: SimState): void {
+  const t = state.tuning;
   for (const f of state.facilities) {
-    const def = CATALOG[f.kind];
-    if (!tracksSatisfaction(def)) {
-      state.cash += def.rentPerQuarter;
+    const rent = t.facilities[f.kind].rentPerQuarter;
+    if (!tracksSatisfaction(CATALOG[f.kind])) {
+      state.cash += rent;
       continue;
     }
     if (f.vacant) {
-      state.cash -= VACANT_UPKEEP_PER_QUARTER;
+      state.cash -= t.vacantUpkeepPerQuarter;
       continue;
     }
-    state.cash += def.rentPerQuarter;
-    if (f.satisfaction < SAT_LEAVE_BELOW) {
+    state.cash += rent;
+    if (f.satisfaction < t.satLeaveBelow) {
       f.lowSatQuarters++;
-      if (f.lowSatQuarters >= SAT_LEAVE_QUARTERS) vacate(state, f);
+      if (f.lowSatQuarters >= t.satLeaveQuarters) vacate(state, f);
     } else {
       f.lowSatQuarters = 0;
     }
@@ -55,10 +47,10 @@ function vacate(state: SimState, f: Facility): void {
  *  (the resale is between owners; `sold` stays true). */
 export function reletVacancies(state: SimState): void {
   for (const f of state.facilities) {
-    if (!f.vacant || state.tick - f.vacantSinceTick < RELET_DAYS * TICKS_PER_DAY) continue;
+    if (!f.vacant || state.tick - f.vacantSinceTick < state.tuning.reletDays * TICKS_PER_DAY) continue;
     f.vacant = false;
-    f.satisfaction = SAT_INITIAL;
-    spawnTenants(state, f, CATALOG[f.kind]);
+    f.satisfaction = state.tuning.satInitial;
+    spawnTenants(state, f);
   }
 }
 
@@ -68,7 +60,7 @@ export function reletVacancies(state: SimState): void {
  *  the sale price. */
 export function collectDailySales(state: SimState): void {
   for (const f of state.facilities) {
-    const price = CATALOG[f.kind].salePrice;
+    const price = state.tuning.facilities[f.kind].salePrice;
     if (price > 0 && !f.sold) {
       state.cash += price;
       f.sold = true;
@@ -97,7 +89,7 @@ export function updateDailySatisfaction(state: SimState): void {
     if (!tracksSatisfaction(CATALOG[f.kind]) || f.vacant) continue;
     const e = sum.get(f.id);
     const avgPeak = e ? e.total / e.n : 0;
-    f.satisfaction += SAT_DAILY_ALPHA * (100 - avgPeak - f.satisfaction);
+    f.satisfaction += state.tuning.satDailyAlpha * (100 - avgPeak - f.satisfaction);
     f.satisfaction = Math.max(0, Math.min(100, f.satisfaction));
   }
   for (const a of state.agents) {
@@ -120,7 +112,7 @@ export function updateStar(state: SimState): number {
   for (const a of state.agents) {
     if (a.homeFacilityId >= 0) pop++;
   }
-  if (state.star < 2 && pop >= STAR2_POP) state.star = 2;
+  if (state.star < 2 && pop >= state.tuning.star2Pop) state.star = 2;
   return pop;
 }
 
@@ -197,11 +189,11 @@ function loudestEmitterNear(state: SimState, facilityId: number): number | undef
   let best: number | undefined;
   let bestNoise = 0;
   for (const e of state.facilities) {
-    const emitted = CATALOG[e.kind].noise;
+    const emitted = state.tuning.facilities[e.kind].noise;
     if (emitted <= bestNoise || Math.abs(e.floor - f.floor) > 1) continue;
     const gap =
       e.x >= f.x + f.width ? e.x - (f.x + f.width) : f.x >= e.x + e.width ? f.x - (e.x + e.width) : 0;
-    if (gap <= NOISE_RADIUS_TILES) {
+    if (gap <= state.tuning.noiseRadiusTiles) {
       best = e.id;
       bestNoise = emitted;
     }

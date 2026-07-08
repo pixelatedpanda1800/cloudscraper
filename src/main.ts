@@ -1,11 +1,21 @@
-import { applyAction, buildScenario, facilityById, tick, unitComplaints } from './sim/sim';
-import type { Action, LoggedAction } from './sim/sim';
+import {
+  applyAction,
+  buildScenario,
+  diffFromDefaults,
+  facilityById,
+  tick,
+  unitComplaints,
+  validateTuningPatch,
+  FACILITY_KINDS,
+  FACILITY_TUNING_FIELDS,
+  TUNING_FIELDS,
+} from './sim/sim';
+import type { Action, LoggedAction, TuningPatch } from './sim/sim';
 import { dayOf } from './sim/clock';
 import { loadNewest, saveLocal } from './persist';
 import { CATALOG, tracksSatisfaction } from './sim/catalog';
 import {
   LOT_WIDTH,
-  STAIR_COST,
   STAIR_WIDTH,
   TICKS_PER_SECOND,
   TICKS_PER_HOUR,
@@ -29,12 +39,27 @@ import {
  *  All build edits go through applyAction and are recorded in actionLog —
  *  the same snapshot+log model the server saves will use (GDD §12). */
 
+/** Playtest tuning overrides saved from the admin panel — applied to every
+ *  NEW game. Loaded games carry their own tuning inside the snapshot. */
+const TUNING_DEFAULTS_KEY = 'cloudscraper-tuning-defaults';
+function loadSavedTuningDefaults(): TuningPatch | undefined {
+  try {
+    const raw = localStorage.getItem(TUNING_DEFAULTS_KEY);
+    if (!raw) return undefined;
+    const patch = JSON.parse(raw) as TuningPatch;
+    return validateTuningPatch(patch) === null ? patch : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 let state = buildScenario({
   seed: 20260706,
   officeFloors: 14,
   shafts: 6,
   carsPerShaft: 3,
   officesPerFloor: 12,
+  tuning: loadSavedTuningDefaults(),
 });
 // 14 floors × 12 offices × 6 workers = 1,008 agents — the M0 exit-criteria load.
 
@@ -86,32 +111,36 @@ function setMode(m: BuildMode): void {
   buildMode = buildMode === m ? 'inspect' : m;
   for (const [mode, btn] of modeButtons) btn.classList.toggle('active', mode === buildMode);
 }
-const modeLabels: [BuildMode, string][] = (
+function modeLabel(mode: BuildMode): string {
+  if (mode === 'demolish') return 'bulldoze';
+  if (mode === 'stair') return `+ stairs ($${state.tuning.stairCost / 1000}k)`;
+  if (mode === 'inspect') return 'inspect';
+  const def = CATALOG[mode];
+  const cost = state.tuning.facilities[mode].cost;
+  return `+ ${mode} ($${cost / 1000}k${def.minStar > 1 ? `, ${def.minStar}★` : ''})`;
+}
+const buildModes: BuildMode[] = (
   Object.values(CATALOG)
     .filter((d) => d.buildable)
-    .map((d) => [
-      d.kind,
-      `+ ${d.kind} ($${d.cost / 1000}k${d.minStar > 1 ? `, ${d.minStar}★` : ''})`,
-    ]) as [BuildMode, string][]
-).concat([
-  ['stair', `+ stairs ($${STAIR_COST / 1000}k)`],
-  ['demolish', 'bulldoze'],
-]);
-for (const [mode, label] of modeLabels) {
+    .map((d) => d.kind) as BuildMode[]
+).concat(['stair', 'demolish']);
+for (const mode of buildModes) {
   const b = document.createElement('button');
-  b.textContent = label;
+  b.textContent = modeLabel(mode);
   b.onclick = () => setMode(mode);
   modeButtons.set(mode, b);
   hud.append(b);
 }
 hud.append(statsEl);
 
-/** Star-locked build buttons stay visible but disabled until unlocked. */
+/** Star-locked build buttons stay visible but disabled until unlocked;
+ *  labels track tuned costs (the admin panel can change them mid-game). */
 function refreshBuildLocks(): void {
   for (const [mode, btn] of modeButtons) {
     if (mode in CATALOG) {
       btn.disabled = CATALOG[mode as FacilityKind].minStar > state.star;
     }
+    btn.textContent = modeLabel(mode);
   }
 }
 refreshBuildLocks();
@@ -131,6 +160,7 @@ function applySave(file: NonNullable<Awaited<ReturnType<typeof loadNewest>>>): v
   sizeCanvas(canvas, state);
   refreshBuildLocks();
   renderPanel();
+  if (tuningPanel.classList.contains('open')) renderTuningPanel();
 }
 
 const saveBtn = document.createElement('button');
@@ -155,6 +185,142 @@ loadBtn.onclick = () => {
     .catch(() => { saveInfo.textContent = ' load failed'; });
 };
 hud.append(saveBtn, loadBtn, saveInfo);
+
+// ---------- Admin tuning panel (playtest tool; M4 grows this a backend) ----------
+// Edits apply through the setTuning action, so they land in the action log
+// and replay exactly. "New-game defaults" persist the diff to localStorage.
+const tuningPanel = document.getElementById('tuning')!;
+const tuningBtn = document.createElement('button');
+tuningBtn.textContent = '⚙ tuning';
+tuningBtn.onclick = () => {
+  tuningPanel.classList.toggle('open');
+  if (tuningPanel.classList.contains('open')) renderTuningPanel();
+};
+hud.append(tuningBtn);
+
+/** Inputs are keyed by tuning path: "walkSpeed" or "facilities.hotel.nightlyRate". */
+function tuningValueAt(path: string): number {
+  const parts = path.split('.');
+  if (parts.length === 1) return state.tuning[parts[0] as never] as number;
+  return state.tuning.facilities[parts[1] as never][parts[2] as never] as number;
+}
+
+function renderTuningPanel(): void {
+  tuningPanel.innerHTML = '<h3>Tuning (admin)</h3>';
+
+  const groups = new Map<string, typeof TUNING_FIELDS[number][]>();
+  for (const def of TUNING_FIELDS) {
+    const g = groups.get(def.group);
+    if (g) g.push(def);
+    else groups.set(def.group, [def]);
+  }
+  for (const [group, defs] of groups) {
+    tuningPanel.insertAdjacentHTML('beforeend', `<h4>${group}</h4>`);
+    for (const def of defs) {
+      const row = document.createElement('div');
+      row.className = 'field';
+      const label = document.createElement('span');
+      label.textContent = def.label;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = 'any';
+      input.dataset.path = def.key;
+      input.value = String(tuningValueAt(def.key));
+      input.oninput = () => input.classList.toggle('dirty', Number(input.value) !== tuningValueAt(def.key));
+      row.append(label, input);
+      tuningPanel.append(row);
+    }
+  }
+
+  tuningPanel.insertAdjacentHTML('beforeend', '<h4>Facilities</h4>');
+  const table = document.createElement('table');
+  const head = document.createElement('tr');
+  head.innerHTML = '<th></th>' + FACILITY_TUNING_FIELDS.map((f) => `<th>${f.label}</th>`).join('');
+  table.append(head);
+  for (const kind of FACILITY_KINDS) {
+    if (!CATALOG[kind].buildable && kind !== 'lobby') continue;
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = kind;
+    tr.append(th);
+    for (const f of FACILITY_TUNING_FIELDS) {
+      const td = document.createElement('td');
+      const path = `facilities.${kind}.${f.key}`;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = 'any';
+      input.dataset.path = path;
+      input.value = String(tuningValueAt(path));
+      input.oninput = () => input.classList.toggle('dirty', Number(input.value) !== tuningValueAt(path));
+      td.append(input);
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  tuningPanel.append(table);
+
+  const msg = document.createElement('div');
+  msg.className = 'msg';
+
+  /** Collect edited fields into a validated patch. */
+  function collectPatch(): TuningPatch | null {
+    const patch: TuningPatch = {};
+    let changed = false;
+    for (const input of Array.from(tuningPanel.querySelectorAll<HTMLInputElement>('input[data-path]'))) {
+      const v = Number(input.value);
+      const path = input.dataset.path!;
+      if (!Number.isFinite(v) || v === tuningValueAt(path)) continue;
+      changed = true;
+      const parts = path.split('.');
+      if (parts.length === 1) {
+        (patch as Record<string, number>)[parts[0]] = v;
+      } else {
+        patch.facilities ??= {};
+        ((patch.facilities as Record<string, Record<string, number>>)[parts[1]] ??= {})[parts[2]] = v;
+      }
+    }
+    return changed ? patch : null;
+  }
+
+  const applyBtn = document.createElement('button');
+  applyBtn.textContent = 'Apply to game';
+  applyBtn.onclick = () => {
+    const patch = collectPatch();
+    if (!patch) {
+      msg.textContent = 'no changes';
+      return;
+    }
+    const err = validateTuningPatch(patch);
+    if (err !== null) {
+      msg.textContent = err;
+      return;
+    }
+    doAction({ type: 'setTuning', patch });
+    renderTuningPanel(); // re-read applied values (rebuilds the panel)
+    tuningPanel.querySelector('.msg')!.textContent = 'applied (recorded in action log)';
+    refreshBuildLocks();
+  };
+
+  const saveDefaultsBtn = document.createElement('button');
+  saveDefaultsBtn.textContent = 'Save as new-game defaults';
+  saveDefaultsBtn.onclick = () => {
+    localStorage.setItem(TUNING_DEFAULTS_KEY, JSON.stringify(diffFromDefaults(state.tuning)));
+    msg.textContent = 'saved — applies to new games on next reload';
+  };
+
+  const clearDefaultsBtn = document.createElement('button');
+  clearDefaultsBtn.textContent = 'Clear saved defaults';
+  clearDefaultsBtn.onclick = () => {
+    localStorage.removeItem(TUNING_DEFAULTS_KEY);
+    msg.textContent = 'cleared — new games use built-in defaults';
+  };
+
+  tuningPanel.append(applyBtn, saveDefaultsBtn, clearDefaultsBtn, msg);
+  tuningPanel.insertAdjacentHTML(
+    'beforeend',
+    '<div class="hint">Applied changes go through the action log (replay-safe) and are pinned in saves. Timebase, widths, and the 8-car cap are fixed by design.</div>',
+  );
+}
 
 let lastDay = dayOf(state.tick);
 window.addEventListener('beforeunload', () => {

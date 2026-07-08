@@ -1,40 +1,20 @@
-import {
-  CLEAN_DURATION_TICKS,
-  EAT_IN_PROB,
-  ELEVATOR_SPEED,
-  HOTEL_OCCUPANCY,
-  EST_ELEVATOR_WAIT_BASE,
-  EST_ELEVATOR_WAIT_PER_QUEUED,
-  EST_REMAINING_FLOOR,
-  NOISE_ACTIVE_FROM_HOUR,
-  NOISE_ACTIVE_TO_HOUR,
-  NOISE_STRESS_PER_TICK,
-  STAIR_CLIMB_TICKS,
-  STRESS_MAX,
-  STRESS_PER_STAIR_FLIGHT,
-  STRESS_PER_WAIT_TICK,
-  STRESS_RECOVERY_PER_TICK,
-  TICKS_PER_HOUR,
-  TICKS_PER_MINUTE,
-  WALK_SPEED,
-} from './constants';
+import { STRESS_MAX, TICKS_PER_HOUR, TICKS_PER_MINUTE } from './constants';
 import { tickOfDay } from './clock';
 import { CATALOG } from './catalog';
-import type { FacilityDef } from './catalog';
 import { enqueueAgent } from './elevator';
 import { hashJitter } from './rng';
 import { facilityById, shaftById, stairById } from './tower';
 import type { Agent, Facility, SimState } from './types';
 import type { AgentRole } from './types';
 
+/** Gameplay numbers (speeds, stress rates, probabilities, prices) come from
+ *  state.tuning — see tuning.ts. Only structural constants (timebase, the
+ *  stress scale) are imported from constants.ts. */
+
 /** Roles allowed to ride service elevators (GDD §7). */
 export function canUseServiceShaft(role: AgentRole): boolean {
   return role === 'staff' || role === 'housekeeper';
 }
-
-// Noise window in ticks-of-day, precomputed (this sits on a per-tick path).
-const NOISE_FROM_TICK = NOISE_ACTIVE_FROM_HOUR * TICKS_PER_HOUR;
-const NOISE_TO_TICK = NOISE_ACTIVE_TO_HOUR * TICKS_PER_HOUR;
 
 /** Reset an agent's current leg so the walking logic re-plans it. */
 export function clearLeg(agent: Agent): void {
@@ -72,13 +52,16 @@ export function removeFromTransit(state: SimState, agent: Agent): void {
   clearLeg(agent);
 }
 
-/** Move `def.workers` fresh tenants into a facility (placement or re-let).
+/** Move the kind's tuned tenant count into a facility (placement or re-let).
  *  Agents are appended, never recycled: agent id === array index, always. */
-export function spawnTenants(state: SimState, facility: Facility, def: FacilityDef): void {
-  for (let w = 0; w < def.workers; w++) {
+export function spawnTenants(state: SimState, facility: Facility): void {
+  const workers = state.tuning.facilities[facility.kind].workers;
+  const role = CATALOG[facility.kind].workerRole;
+  if (!role) return;
+  for (let w = 0; w < workers; w++) {
     state.agents.push({
       id: state.agents.length,
-      role: def.workerRole!,
+      role,
       homeFacilityId: facility.id,
       activity: 'offsite',
       floor: 0,
@@ -183,7 +166,9 @@ const SCHEDULES: Record<AgentRole, (state: SimState, agent: Agent, day: number) 
     const j2 = hashJitter(state.seed, agent.id, day, 2);
     agent.lunchTick = -1;
     agent.arriveTick =
-      jOcc < HOTEL_OCCUPANCY ? Math.floor(19 * TICKS_PER_HOUR + j1 * 3.5 * TICKS_PER_HOUR) : -1;
+      jOcc < state.tuning.hotelOccupancy
+        ? Math.floor(19 * TICKS_PER_HOUR + j1 * 3.5 * TICKS_PER_HOUR)
+        : -1;
     agent.leaveTick = Math.floor(7 * TICKS_PER_HOUR + j2 * 2 * TICKS_PER_HOUR);
   },
 
@@ -204,7 +189,7 @@ export function computeSchedule(state: SimState, agent: Agent, day: number): voi
 function deskX(state: SimState, agent: Agent): number {
   const fac = facilityById(state, agent.homeFacilityId)!;
   // Spread a unit's workers across its width deterministically.
-  const seats = Math.max(1, CATALOG[fac.kind].workers);
+  const seats = Math.max(1, state.tuning.facilities[fac.kind].workers);
   return fac.x + 1 + (agent.id % seats) * 1.2;
 }
 
@@ -289,6 +274,7 @@ function bumpInbound(state: SimState, shaftId: number, floor: number, delta: num
 }
 
 function planNextLeg(state: SimState, agent: Agent): void {
+  const t = state.tuning;
   const from = agent.floor;
   const dest = agent.destFloor;
   let bestCost = Infinity;
@@ -302,9 +288,9 @@ function planNextLeg(state: SimState, agent: Agent): void {
     else if (dest < from && st.floorLow === from - 1) to = from - 1;
     else continue;
     const cost =
-      Math.abs(agent.x - st.x) / WALK_SPEED +
-      STAIR_CLIMB_TICKS +
-      Math.abs(dest - to) * EST_REMAINING_FLOOR;
+      Math.abs(agent.x - st.x) / t.walkSpeed +
+      t.stairClimbTicks +
+      Math.abs(dest - to) * t.estRemainingFloor;
     if (cost < bestCost) {
       bestCost = cost;
       via = 'stair';
@@ -321,11 +307,11 @@ function planNextLeg(state: SimState, agent: Agent): void {
     const queue = to > from ? sh.queueUp[from] : sh.queueDown[from];
     const waiting = queue.length + inboundFor(state)[sh.id * state.floors + from];
     const cost =
-      Math.abs(agent.x - sh.x) / WALK_SPEED +
-      EST_ELEVATOR_WAIT_BASE +
-      waiting * EST_ELEVATOR_WAIT_PER_QUEUED +
-      Math.abs(to - from) / ELEVATOR_SPEED +
-      Math.abs(dest - to) * EST_REMAINING_FLOOR;
+      Math.abs(agent.x - sh.x) / t.walkSpeed +
+      t.estElevatorWaitBase +
+      waiting * t.estElevatorWaitPerQueued +
+      Math.abs(to - from) / t.elevatorSpeed +
+      Math.abs(dest - to) * t.estRemainingFloor;
     if (cost < bestCost) {
       bestCost = cost;
       via = 'shaft';
@@ -349,7 +335,7 @@ function arriveAtDestination(state: SimState, agent: Agent): void {
       // Hotel guests pay for the night at check-in.
       if (agent.role === 'hotelGuest' && agent.intent === 'work') {
         const room = facilityById(state, agent.homeFacilityId);
-        if (room) state.cash += CATALOG[room.kind].nightlyRate;
+        if (room) state.cash += state.tuning.facilities[room.kind].nightlyRate;
       }
       agent.activity = 'settled';
       agent.intent = 'none';
@@ -366,7 +352,7 @@ function arriveAtDestination(state: SimState, agent: Agent): void {
       // Linger over lunch, then head back — the return check fires from
       // tickAgent. If this was a customer visit, the venue rings it up now.
       const venue = facilityById(state, agent.visitFacilityId);
-      if (venue) state.cash += CATALOG[venue.kind].spendPerVisit;
+      if (venue) state.cash += state.tuning.facilities[venue.kind].spendPerVisit;
       agent.activity = 'settled';
       agent.intent = 'lunch-back-pending';
       break;
@@ -428,7 +414,7 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
         agent.x = 100 + (agent.id % 40); // entrance spread keeps the door area readable
         planTrip(agent, homeFloor(state, agent), 'work', deskX(state, agent));
       } else {
-        agent.stress = Math.max(0, agent.stress - STRESS_RECOVERY_PER_TICK);
+        agent.stress = Math.max(0, agent.stress - state.tuning.stressRecoveryPerTick);
       }
       break;
     }
@@ -451,33 +437,34 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
           agent.legFloor = -1;
           break;
         }
-        if (Math.abs(agent.x - viaX) <= WALK_SPEED) {
+        if (Math.abs(agent.x - viaX) <= state.tuning.walkSpeed) {
           agent.x = viaX;
           if (agent.legVia === 'shaft') {
             bumpInbound(state, agent.legViaId, agent.floor, -1); // now in the real queue
             enqueueAgent(state, agent, shaftById(state, agent.legViaId)!);
           } else {
             agent.activity = 'climbing';
-            agent.climbTicksLeft = STAIR_CLIMB_TICKS;
+            agent.climbTicksLeft = state.tuning.stairClimbTicks;
           }
         } else {
-          agent.x += Math.sign(viaX - agent.x) * WALK_SPEED;
+          agent.x += Math.sign(viaX - agent.x) * state.tuning.walkSpeed;
         }
       } else {
         // On destination floor: walk to final x.
-        if (Math.abs(agent.x - agent.targetX) <= WALK_SPEED) {
+        if (Math.abs(agent.x - agent.targetX) <= state.tuning.walkSpeed) {
           agent.x = agent.targetX;
           arriveAtDestination(state, agent);
         } else {
-          agent.x += Math.sign(agent.targetX - agent.x) * WALK_SPEED;
+          agent.x += Math.sign(agent.targetX - agent.x) * state.tuning.walkSpeed;
         }
       }
       break;
     }
 
     case 'climbing': {
-      agent.stress = Math.min(STRESS_MAX, agent.stress + STRESS_PER_STAIR_FLIGHT / STAIR_CLIMB_TICKS);
-      agent.stressClimbToday += STRESS_PER_STAIR_FLIGHT / STAIR_CLIMB_TICKS;
+      const climbStress = state.tuning.stressPerStairFlight / state.tuning.stairClimbTicks;
+      agent.stress = Math.min(STRESS_MAX, agent.stress + climbStress);
+      agent.stressClimbToday += climbStress;
       agent.climbTicksLeft--;
       if (agent.climbTicksLeft <= 0) {
         agent.floor = agent.legFloor;
@@ -492,8 +479,8 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
 
     case 'queuing': {
       agent.waitTicks++;
-      agent.stress = Math.min(STRESS_MAX, agent.stress + STRESS_PER_WAIT_TICK);
-      agent.stressWaitToday += STRESS_PER_WAIT_TICK;
+      agent.stress = Math.min(STRESS_MAX, agent.stress + state.tuning.stressPerWaitTick);
+      agent.stressWaitToday += state.tuning.stressPerWaitTick;
       break;
     }
 
@@ -508,16 +495,21 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
       // the facility lookup — it's a linear find and this path runs every
       // tick for most of the tower's population.
       let exposed = false;
-      if (agent.role === 'resident' && tod >= NOISE_FROM_TICK && tod < NOISE_TO_TICK) {
+      if (
+        agent.role === 'resident' &&
+        tod >= state.tuning.noiseActiveFromHour * TICKS_PER_HOUR &&
+        tod < state.tuning.noiseActiveToHour * TICKS_PER_HOUR
+      ) {
         const home = facilityById(state, agent.homeFacilityId);
         if (home !== undefined && home.noise > 0 && agent.floor === home.floor) {
           exposed = true;
-          agent.stress = Math.min(STRESS_MAX, agent.stress + home.noise * NOISE_STRESS_PER_TICK);
-          agent.stressNoiseToday += home.noise * NOISE_STRESS_PER_TICK;
+          const noiseStress = home.noise * state.tuning.noiseStressPerTick;
+          agent.stress = Math.min(STRESS_MAX, agent.stress + noiseStress);
+          agent.stressNoiseToday += noiseStress;
         }
       }
       if (!exposed) {
-        agent.stress = Math.max(0, agent.stress - STRESS_RECOVERY_PER_TICK);
+        agent.stress = Math.max(0, agent.stress - state.tuning.stressRecoveryPerTick);
       }
 
       if (agent.intent === 'lunch-back-pending') {
@@ -576,7 +568,7 @@ function tickHousekeeper(state: SimState, agent: Agent, tod: number): void {
       agent.intent = 'none'; // room demolished under us
       return;
     }
-    if (tod >= agent.lunchTick + CLEAN_DURATION_TICKS) {
+    if (tod >= agent.lunchTick + state.tuning.cleanDurationTicks) {
       room.dirty = false;
       room.assignedTo = -1;
       agent.intent = 'none';
@@ -611,13 +603,13 @@ function leaveIfDue(agent: Agent, tod: number): void {
   }
 }
 
-/** Pick a lunch venue: EAT_IN_PROB of lunchers eat at an in-tower commercial
+/** Pick a lunch venue: eatInProb of lunchers eat at an in-tower commercial
  *  facility (deterministic jitter pick), the rest still head out the lobby.
  *  Venue spend is credited on arrival (arriveAtDestination). */
 function startLunchTrip(state: SimState, agent: Agent, day: number): void {
-  const venues = state.facilities.filter((f) => CATALOG[f.kind].spendPerVisit > 0);
+  const venues = state.facilities.filter((f) => state.tuning.facilities[f.kind].spendPerVisit > 0);
   const jEat = hashJitter(state.seed, agent.id, day, 5);
-  if (venues.length > 0 && jEat < EAT_IN_PROB) {
+  if (venues.length > 0 && jEat < state.tuning.eatInProb) {
     const jPick = hashJitter(state.seed, agent.id, day, 6);
     const venue = venues[Math.min(venues.length - 1, Math.floor(jPick * venues.length))];
     const seatX = venue.x + 2 + (agent.id % Math.max(1, venue.width - 4));

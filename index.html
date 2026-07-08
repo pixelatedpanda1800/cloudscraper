@@ -18,6 +18,20 @@
       #panel button { margin: 6px 4px 0 0; background: #262a35; color: #cfd3dc; border: 1px solid #3a4050; padding: 3px 8px; cursor: pointer; font: inherit; }
       #panel button:disabled { opacity: 0.4; cursor: default; }
       #panel .hint { color: #5b6478; margin-top: 8px; }
+      #tuning { display: none; min-width: 340px; max-width: 400px; max-height: 80vh; overflow-y: auto; background: #191d27; border: 1px solid #2a3040; padding: 10px 12px; }
+      #tuning.open { display: block; }
+      #tuning h3 { margin: 0 0 6px; font-size: 12px; color: #8fa3c8; text-transform: uppercase; letter-spacing: 1px; }
+      #tuning h4 { margin: 10px 0 4px; font-size: 11px; color: #7f8aa3; text-transform: uppercase; letter-spacing: 1px; }
+      #tuning .field { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 2px 0; }
+      #tuning .field span { color: #9aa3b8; }
+      #tuning input { width: 82px; background: #10131a; color: #cfd3dc; border: 1px solid #3a4050; padding: 2px 5px; font: inherit; text-align: right; }
+      #tuning input.dirty { border-color: #e8c860; }
+      #tuning table { border-collapse: collapse; margin-top: 4px; }
+      #tuning th, #tuning td { padding: 1px 3px; font-size: 11px; color: #9aa3b8; text-align: right; }
+      #tuning td input { width: 58px; font-size: 11px; }
+      #tuning button { margin: 8px 4px 0 0; background: #262a35; color: #cfd3dc; border: 1px solid #3a4050; padding: 3px 8px; cursor: pointer; font: inherit; }
+      #tuning .hint { color: #5b6478; margin-top: 6px; }
+      #tuning .msg { margin-top: 6px; color: #e8c860; min-height: 1.2em; }
     </style>
   </head>
   <body>
@@ -25,6 +39,7 @@
     <div id="row">
       <div id="wrap"><canvas id="view"></canvas></div>
       <div id="panel"></div>
+      <div id="tuning"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

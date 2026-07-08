@@ -1,15 +1,10 @@
-import {
-  DOOR_BASE_TICKS,
-  DOOR_PER_PASSENGER_TICKS,
-  ELEVATOR_CAPACITY,
-  ELEVATOR_SPEED,
-} from './constants';
 import { tickOfDay } from './clock';
 import type { Agent, ElevatorCar, ElevatorShaft, SimState } from './types';
 
 /** Classic collective control (SCAN) per car; cars in a shaft share the hall
  *  queues. Cars may pass each other (SimTower's model) — no shaft collision.
- *  Everything iterates in fixed order: shafts by index, cars by index. */
+ *  Everything iterates in fixed order: shafts by index, cars by index.
+ *  Speed/capacity/door timings come from state.tuning (tuning.ts). */
 
 function hasCallAt(shaft: ElevatorShaft, floor: number, dir: -1 | 1): boolean {
   const q = dir === 1 ? shaft.queueUp[floor] : shaft.queueDown[floor];
@@ -33,6 +28,7 @@ function floorClaimed(shaft: ElevatorShaft, car: ElevatorCar, floor: number): bo
 
 /** Next stop in direction `dir` strictly beyond `from` (passenger dests or unclaimed hall calls). */
 function nextStopInDir(
+  state: SimState,
   shaft: ElevatorShaft,
   car: ElevatorCar,
   from: number,
@@ -44,7 +40,7 @@ function nextStopInDir(
       if (best === null || (dir === 1 ? p.dest < best : p.dest > best)) best = p.dest;
     }
   }
-  const hasRoom = car.passengers.length < ELEVATOR_CAPACITY;
+  const hasRoom = car.passengers.length < state.tuning.elevatorCapacity;
   if (hasRoom) {
     for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
       if (dir === 1 ? f <= from : f >= from) continue;
@@ -92,7 +88,7 @@ function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, fl
   }
   if (dir !== 0) {
     const queue = dir === 1 ? shaft.queueUp[floor] : shaft.queueDown[floor];
-    while (queue.length > 0 && car.passengers.length < ELEVATOR_CAPACITY) {
+    while (queue.length > 0 && car.passengers.length < state.tuning.elevatorCapacity) {
       const agentId = queue.shift()!;
       const agent = state.agents[agentId];
       // Ride to the current leg's floor — with transfers this may not be the
@@ -116,7 +112,7 @@ function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, fl
     car.dir = dir;
   }
 
-  car.doorTicks = DOOR_BASE_TICKS + moved * DOOR_PER_PASSENGER_TICKS;
+  car.doorTicks = state.tuning.doorBaseTicks + moved * state.tuning.doorPerPassengerTicks;
 }
 
 function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void {
@@ -128,7 +124,7 @@ function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void 
 
   if (car.state === 'moving') {
     const d = car.target - car.pos;
-    const step = Math.sign(d) * Math.min(Math.abs(d), ELEVATOR_SPEED);
+    const step = Math.sign(d) * Math.min(Math.abs(d), state.tuning.elevatorSpeed);
     car.pos += step;
     if (Math.abs(car.target - car.pos) < 1e-9) {
       openDoorsAt(state, shaft, car, car.target);
@@ -147,7 +143,7 @@ function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void 
 
   const dirs: (-1 | 1)[] = car.dir === -1 ? [-1, 1] : [1, -1];
   for (const dir of dirs) {
-    const stop = nextStopInDir(shaft, car, car.pos, dir);
+    const stop = nextStopInDir(state, shaft, car, car.pos, dir);
     if (stop !== null) {
       car.dir = dir;
       car.target = stop;

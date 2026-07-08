@@ -1,4 +1,4 @@
-import { LOT_WIDTH, STAIR_CLIMB_TICKS, STAIR_WIDTH } from '../sim/constants';
+import { LOT_WIDTH, STAIR_WIDTH } from '../sim/constants';
 import { clockOf } from '../sim/clock';
 import type { FacilityKind, SimState } from '../sim/types';
 
@@ -370,7 +370,7 @@ export function render(
       // Interpolate along the ramp by climb progress.
       const stair = state.stairs.find((s) => s.id === a.legViaId);
       if (stair) {
-        const frac = 1 - a.climbTicksLeft / STAIR_CLIMB_TICKS;
+        const frac = 1 - a.climbTicksLeft / state.tuning.stairClimbTicks;
         const up = a.legFloor > a.floor;
         const t = up ? frac : 1 - frac;
         const px = tx(stair.x) + t * (STAIR_WIDTH - 1) * SCALE_X;

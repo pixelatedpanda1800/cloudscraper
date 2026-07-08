@@ -2,13 +2,13 @@
 
 > **Living document — update with every commit.** After each commit: check off completed work, adjust the remaining-work list, and record any new decisions in the log below. This is the first thing to read in a new session to know where the project stands. The full spec is [game-design-document.md](game-design-document.md); rationale is in [simtower-research-brief.md](simtower-research-brief.md).
 
-**Last updated:** 2026-07-07 (pixel-art pass, M1 step 9)
+**Last updated:** 2026-07-08 (runtime tuning layer + local admin tuning panel)
 
 ---
 
 ## Where we are
 
-**M1 (vertical slice) is functionally complete** — the game is playable: build/bulldoze, a working 1★→2★ economy, tenant satisfaction driven by stress, a fully deep-linked inspector, local save/load, and now a first pixel-art rendering pass over every core facility. **48 tests passing.** All that's left of M1 is the exit-criterion playtest.
+**M1 (vertical slice) is functionally complete** — the game is playable: build/bulldoze, a working 1★→2★ economy, tenant satisfaction driven by stress, a fully deep-linked inspector, local save/load, and a first pixel-art rendering pass over every core facility. The admin tuning groundwork was pulled forward: every gameplay number now lives in `state.tuning` (changeable in-game via a ⚙ tuning panel, replay-safe), with backend persistence still to come in M3/M4. **55 tests passing.** All that's left of M1 is the exit-criterion playtest.
 
 ## Roadmap (GDD §14)
 
@@ -24,14 +24,23 @@
   - [x] Pixel-art pass on core facility set (step 9): `debugRenderer.ts` → `renderer.ts` — per-kind facades (office windows, condo curtains, fast food awning, hotel window+dirty tick, housekeeping/security signage, lobby checkerboard), blocky staircase, parted elevator doors, two-tone agent sprites. Hit-testing geometry untouched.
   - [ ] Exit playtest: 30-min unaided stranger test ← next up
 - [ ] **M2 — Full ladder**: all facilities, express/service elevators, events, economy tuning, star ladder to TOWER. Sim moves into a Web Worker.
+  - [ ] **Facility interdependency web** — broaden the demand chains beyond what M1 proved (offices→fast food lunches, hotels→housekeeping, fast food noise→condos): residents and hotel guests generate evening meal/shopping demand (restaurant, retail, cinema + shopper role, 3★); facilities generate rubbish needing basement recycling, else garbage-truck noise (4★); service elevators carry staff/housekeeping/garbage; failed-service stress (couldn't reach lunch, no parking); medical center as stress relief; parking easing lobby congestion. The architecture already supports this — each new dependency is a catalog row + a schedule rule, not engine work.
 - [ ] **M3 — Platform**: accounts, Paddle checkout, server saves, entitlements, demo slice, marketing site. Sim runs server-side for validation.
+  - [ ] **Real art pass** — replaces the M1 procedural Canvas2D facades with purchased/contracted pixel art (GDD's original solo-risk mitigation, deferred out of M1). Blocked on trademark clearance (done) and a settled visual style.
+  - [ ] **Login/account system** — purchase-first flow: Paddle checkout email auto-creates the account, magic-link sign-in (GDD §16 decision #6).
+  - [ ] **Menu/UI system** — title screen, save-slot management, settings; currently the game boots straight into the canvas with no wrapper UI at all.
+  - *These three are tracked as one bundle: they're the "wrap the sim in a shippable product" layer, distinct from sim/economy work, and touch overlapping surface (the art pass likely reskins whatever menu chrome gets built). Sequence and scope together rather than picking them up independently.*
 - [ ] **M4 — Beta & polish**: closed beta via comp keys, telemetry tuning, accessibility, 10k agents @60fps.
+  - [ ] **Admin tuning interface — backend persistence** (the local version already shipped, 2026-07-08): tuning presets save to the backend account (M3 infra) instead of localStorage, so playtest configurations sync across devices and can be shared/versioned. The hard part is done — all gameplay tunables (costs, rents/wages, per-visit prices, speeds, door times, cleaning duration, stress rates, noise radii, star thresholds, quarter length, refund rules) live in `state.tuning` (`src/sim/tuning.ts`), are editable in-game via the ⚙ tuning panel, change only through the recorded `setTuning` action, and are pinned by every save's snapshot + hash — so replays always run against the exact numbers they were played with.
 - [ ] **Launch**, then post-launch: scenario mode, weekly challenge seeds, Steam wrapper.
 
 ## Progress log
 
 One line per commit (newest first), so a new session can trace how we got here. New entries are dated, not hashed — an entry ships inside the commit it describes, so it can't know its own hash (`git log` has them).
 
+- 2026-07-08 — Runtime tuning layer + admin panel: all gameplay numbers moved into `state.tuning` (new `src/sim/tuning.ts` schema — 33 scalars + 7 per-facility fields), changed via the recorded `setTuning` action; ⚙ tuning panel in the HUD edits them live and can save new-game defaults to localStorage; state hash + saves pin tuning (SAVE_VERSION → 2, old saves invalid); 55 tests, bench ~110k ticks/sec
+- 2026-07-07 — Scoped the M2 facility interdependency web (evening food/shopping demand, rubbish→recycling, failed-service stress) and added an M4 admin tuning interface (web UI over catalog/constants tunables, backend-persisted, determinism-safe) for playtesting refinement
+- 2026-07-07 — Confirmed a real (purchased/contracted) art pass is required before launch — the M1 procedural pass is dev/placeholder only. Tracked as a bundle with the login and menu systems under M3.
 - 2026-07-07 — M1 step 9: first pixel-art rendering pass (`src/render/debugRenderer.ts` renamed to `renderer.ts`) — per-kind facades, blocky stairs, parted elevator doors, agent sprites; 48 tests + typecheck still clean, verified live in browser preview
 - 2026-07-07 — Trademark search cleared (one expired record, no conflict) and domain cloudscraper.uk confirmed available — M1 art lock unblocked
 - 2026-07-07 — This plan document + post-commit hook that keeps it current; CLAUDE.md now defers to it for status
@@ -67,9 +76,12 @@ Decisions that shape work across sessions. Product/business decisions are canoni
 **Session-level decisions:**
 - 2026-07-07 — This plan document is the cross-session source of truth for status; a PostToolUse hook in `.claude/settings.json` reminds Claude to update it after every `git commit`.
 - 2026-07-07 — Trademark/domain cleared: one expired trademark record, no conflict; **cloudscraper.uk** available as the domain. M1 art lock is unblocked.
+- 2026-07-07 — The M1 pixel-art pass is confirmed placeholder, not launch-final. A real (purchased/contracted) art pass is required before launch and is tracked under M3 as one bundle alongside the login/account system and the menu/UI system — all three are "wrap the sim in a shippable product" work, sequenced and scoped together rather than picked up independently.
+- 2026-07-07 — An admin tuning interface (M4) will manage gameplay tunables (costs, wages, speeds, radii, thresholds) via a backend-persisted web UI instead of code edits. Consequence for earlier milestones: tunables should migrate from hardcoded constants toward a loadable config object sooner rather than later, and saves must pin the tuning version they were played with to keep replay determinism.
+- 2026-07-08 — Tuning architecture (implemented): gameplay numbers live in `state.tuning` (plain data inside the snapshot, hashed); `constants.ts`/`catalog.ts` remain the documented defaults; changes only via the validated all-or-nothing `setTuning` action (recorded in the action log); structural values (timebase, geometry, 8-car cap, stress scale) deliberately NOT tunable. Local admin panel pulled forward from M4 (open question 4 → resolved yes); M4 keeps only the backend-persistence half. SAVE_VERSION bumped to 2 — pre-tuning saves are invalid, acceptable pre-release.
 
 ## Open questions
 
 1. Price point — validate in beta (anchor $10–20).
 2. Demo cap tuning — does 1★→2★ convert? Measure in beta.
-3. Whether the procedural pixel-art pass (step 9) is enough polish to ship, or whether a contracted/purchased art pass still belongs before launch — GDD's "purchased bases + AI iteration" recommendation was aimed at avoiding solo art risk; current pass is fully procedural Canvas2D (no external assets), cheap to iterate but limited in visual richness. Revisit after the exit playtest.
+3. Sequencing within the M3 art/login/menu bundle — which of the three to design first (the menu system likely constrains the art pass's scope, e.g. does it need a title-screen illustration, HUD chrome, etc.).

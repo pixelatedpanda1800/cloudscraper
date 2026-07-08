@@ -7,7 +7,9 @@ import type { LoggedAction, SimState } from './sim/sim';
  *  src/sim/ — the sim never touches browser APIs or wall-clock time; the
  *  timestamps here are UI metadata only. */
 
-export const SAVE_VERSION = 1;
+// v2: SimState gained `tuning` (runtime gameplay tunables) and the state hash
+// covers it — v1 saves can't be verified and are treated as invalid.
+export const SAVE_VERSION = 2;
 
 export interface SaveFile {
   version: number;

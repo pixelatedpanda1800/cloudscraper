@@ -1,19 +1,10 @@
 import { clearLeg, departTenants, spawnTenants } from './agents';
 import { CATALOG } from './catalog';
-import {
-  CAR_COST,
-  DEMOLISH_REFUND,
-  LOT_WIDTH,
-  MAX_CARS_PER_SHAFT,
-  NOISE_RADIUS_TILES,
-  REFUND_WINDOW_TICKS,
-  SAT_INITIAL,
-  SHAFT_COST,
-  STAIR_COST,
-  STAIR_WIDTH,
-} from './constants';
+import { LOT_WIDTH, MAX_CARS_PER_SHAFT, STAIR_WIDTH } from './constants';
 import { updateStar } from './economy';
 import { invalidateFacilityIndex } from './tower';
+import { applyTuningPatch } from './tuning';
+import type { TuningPatch } from './tuning';
 import type { ElevatorCar, ElevatorShaft, Facility, SimState } from './types';
 
 /** Player actions. Applied between ticks; recorded with their tick so a save
@@ -21,7 +12,9 @@ import type { ElevatorCar, ElevatorShaft, Facility, SimState } from './types';
  *  sim state that originates outside the tick loop MUST go through here.
  *  Actions that build charge state.cash and fail (return false) when the
  *  player can't afford them; demolition refunds 80% of what was paid if the
- *  thing was built within the last sim-day (GDD §9). */
+ *  thing was built within the last sim-day (GDD §9). Gameplay numbers come
+ *  from state.tuning (tuning.ts) — setTuning is how they change, so replays
+ *  see the same values at the same ticks. */
 
 export type Action =
   | { type: 'addShaft'; service?: boolean }
@@ -31,7 +24,8 @@ export type Action =
   | { type: 'placeFacility'; kind: Facility['kind']; floor: number; x: number }
   | { type: 'demolishFacility'; facilityId: number }
   | { type: 'placeStair'; floorLow: number; x: number }
-  | { type: 'removeStair'; stairId: number };
+  | { type: 'removeStair'; stairId: number }
+  | { type: 'setTuning'; patch: TuningPatch };
 
 export interface LoggedAction {
   tick: number;
@@ -59,12 +53,14 @@ function dumpPassengers(state: SimState, shaft: ElevatorShaft, car: ElevatorCar)
 
 /** Refund for demolishing something built within the refund window. */
 function refundFor(state: SimState, builtTick: number, cost: number): number {
-  return state.tick - builtTick <= REFUND_WINDOW_TICKS ? Math.round(cost * DEMOLISH_REFUND) : 0;
+  return state.tick - builtTick <= state.tuning.refundWindowTicks
+    ? Math.round(cost * state.tuning.demolishRefund)
+    : 0;
 }
 
 /** Recompute stored noise for every sensitive unit (GDD §4 adjacency:
- *  emitters reach ±1 floor and NOISE_RADIUS_TILES of horizontal gap).
- *  O(n²) but only runs on place/demolish, never in the tick loop. */
+ *  emitters reach ±1 floor and noiseRadiusTiles of horizontal gap).
+ *  O(n²) but only runs on place/demolish/setTuning, never in the tick loop. */
 function recomputeNoise(state: SimState): void {
   for (const f of state.facilities) {
     if (!CATALOG[f.kind].noiseSensitive) {
@@ -73,11 +69,11 @@ function recomputeNoise(state: SimState): void {
     }
     let n = 0;
     for (const e of state.facilities) {
-      const emitted = CATALOG[e.kind].noise;
+      const emitted = state.tuning.facilities[e.kind].noise;
       if (emitted <= 0 || Math.abs(e.floor - f.floor) > 1) continue;
       const gap =
         e.x >= f.x + f.width ? e.x - (f.x + f.width) : f.x >= e.x + e.width ? f.x - (e.x + e.width) : 0;
-      if (gap <= NOISE_RADIUS_TILES) n += emitted;
+      if (gap <= state.tuning.noiseRadiusTiles) n += emitted;
     }
     f.noise = n;
   }
@@ -101,7 +97,8 @@ function dumpQueues(state: SimState, shaft: ElevatorShaft): void {
 export function applyAction(state: SimState, action: Action): boolean {
   switch (action.type) {
     case 'addShaft': {
-      if (state.cash < SHAFT_COST) return false;
+      const shaftCost = state.tuning.shaftCost;
+      if (state.cash < shaftCost) return false;
       const id = state.shafts.length === 0 ? 0 : Math.max(...state.shafts.map((s) => s.id)) + 1;
       const x = state.shafts.length === 0 ? 30 : Math.max(...state.shafts.map((s) => s.x)) + 6;
       const queueUp: Record<number, number[]> = {};
@@ -110,7 +107,7 @@ export function applyAction(state: SimState, action: Action): boolean {
         queueUp[f] = [];
         queueDown[f] = [];
       }
-      state.cash -= SHAFT_COST;
+      state.cash -= shaftCost;
       state.shafts.push({
         id,
         x,
@@ -119,7 +116,7 @@ export function applyAction(state: SimState, action: Action): boolean {
         cars: [newCar(0)],
         service: !!action.service,
         builtTick: state.tick,
-        cost: SHAFT_COST,
+        cost: shaftCost,
         boardedToday: 0,
         waitTicksToday: 0,
         queueUp,
@@ -142,8 +139,8 @@ export function applyAction(state: SimState, action: Action): boolean {
     case 'addCar': {
       const shaft = state.shafts.find((s) => s.id === action.shaftId);
       if (!shaft || shaft.cars.length >= MAX_CARS_PER_SHAFT) return false;
-      if (state.cash < CAR_COST) return false;
-      state.cash -= CAR_COST;
+      if (state.cash < state.tuning.carCost) return false;
+      state.cash -= state.tuning.carCost;
       shaft.cars.push(newCar(shaft.lowFloor));
       return true;
     }
@@ -168,9 +165,10 @@ export function applyAction(state: SimState, action: Action): boolean {
 
     case 'placeFacility': {
       const def = CATALOG[action.kind];
+      const cost = state.tuning.facilities[action.kind].cost;
       if (!def.buildable) return false;
       if (def.minStar > state.star) return false; // not unlocked yet (GDD §6)
-      if (state.cash < def.cost) return false;
+      if (state.cash < cost) return false;
       const { floor, x } = action;
       if (floor < def.minFloor || floor >= state.floors) return false;
       if (!Number.isInteger(x) || x < 0 || x + def.width > LOT_WIDTH) return false;
@@ -191,7 +189,7 @@ export function applyAction(state: SimState, action: Action): boolean {
         )
           return false;
       }
-      state.cash -= def.cost;
+      state.cash -= cost;
       const id = state.facilities.reduce((m, f) => Math.max(m, f.id), -1) + 1;
       const facility: Facility = {
         id,
@@ -200,10 +198,10 @@ export function applyAction(state: SimState, action: Action): boolean {
         x,
         width: def.width,
         builtTick: state.tick,
-        cost: def.cost,
+        cost,
         sold: false,
         noise: 0,
-        satisfaction: SAT_INITIAL,
+        satisfaction: state.tuning.satInitial,
         lowSatQuarters: 0,
         vacant: false,
         vacantSinceTick: 0,
@@ -215,7 +213,7 @@ export function applyAction(state: SimState, action: Action): boolean {
       recomputeNoise(state);
       // Tenants move in immediately; their schedule fills in on the next tick,
       // so a mid-morning build staffs up right away.
-      spawnTenants(state, facility, def);
+      spawnTenants(state, facility);
       updateStar(state);
       return true;
     }
@@ -234,7 +232,7 @@ export function applyAction(state: SimState, action: Action): boolean {
     }
 
     case 'placeStair': {
-      if (state.cash < STAIR_COST) return false;
+      if (state.cash < state.tuning.stairCost) return false;
       const { floorLow, x } = action;
       if (floorLow < 0 || floorLow + 1 >= state.floors) return false;
       if (!Number.isInteger(x) || x < 0 || x + STAIR_WIDTH > LOT_WIDTH) return false;
@@ -259,9 +257,9 @@ export function applyAction(state: SimState, action: Action): boolean {
         )
           return false;
       }
-      state.cash -= STAIR_COST;
+      state.cash -= state.tuning.stairCost;
       const id = state.stairs.length === 0 ? 0 : Math.max(...state.stairs.map((s) => s.id)) + 1;
-      state.stairs.push({ id, floorLow, x, builtTick: state.tick, cost: STAIR_COST });
+      state.stairs.push({ id, floorLow, x, builtTick: state.tick, cost: state.tuning.stairCost });
       return true;
     }
 
@@ -280,6 +278,15 @@ export function applyAction(state: SimState, action: Action): boolean {
       }
       state.cash += refundFor(state, stair.builtTick, stair.cost);
       state.stairs.splice(idx, 1);
+      return true;
+    }
+
+    case 'setTuning': {
+      // All-or-nothing validated merge; an invalid patch changes nothing.
+      if (!applyTuningPatch(state.tuning, action.patch)) return false;
+      // Stored noise depends on emission levels and radius — refresh it so
+      // the per-tick stress path keeps reading plain state.
+      recomputeNoise(state);
       return true;
     }
   }

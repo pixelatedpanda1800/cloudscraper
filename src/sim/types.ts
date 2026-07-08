@@ -1,4 +1,5 @@
 import type { RngState } from './rng';
+import type { Tuning } from './tuning';
 
 /** All state is plain JSON-serializable data — no classes, no functions.
  *  This is what gets snapshotted to the server later (GDD §12). */
@@ -156,6 +157,10 @@ export interface SimState {
   cash: number; // dollars; all changes via actions or economy events
   star: number; // progression rating (GDD §6); monotonic, gates the catalog
   floors: number; // floor count above ground incl. ground (0-indexed: 0..floors-1)
+  /** Runtime gameplay tunables (tuning.ts). Part of the snapshot so replays
+   *  run against the exact numbers the game was played with; mutate only via
+   *  the setTuning action. */
+  tuning: Tuning;
   facilities: Facility[];
   agents: Agent[];
   shafts: ElevatorShaft[];
