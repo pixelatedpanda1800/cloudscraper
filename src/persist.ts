@@ -8,10 +8,10 @@ import type { LoggedAction, SimState } from './sim/sim';
  *  timestamps here are UI metadata only. */
 
 // v2: SimState gained `tuning`. v3: shafts gained a `type` + varying spans and
-// tuning gained the placement rules. v4: tuning gained the express speed/
-// capacity multipliers. Each is covered by the hash, so older saves can't be
-// verified and are treated as invalid.
-export const SAVE_VERSION = 4;
+// tuning gained the placement rules. v4: express speed/capacity multipliers.
+// v5: tuning gained resident/guest evening-dining probabilities. Each is
+// covered by the hash, so older saves can't be verified and are invalid.
+export const SAVE_VERSION = 5;
 
 export interface SaveFile {
   version: number;

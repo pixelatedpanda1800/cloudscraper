@@ -151,10 +151,17 @@ const SCHEDULES: Record<AgentRole, (state: SimState, agent: Agent, day: number) 
   resident(state, agent, day) {
     const j1 = hashJitter(state.seed, agent.id, day, 1);
     const j2 = hashJitter(state.seed, agent.id, day, 2);
+    // lunchTick doubles as the "in-tower evening outing" timer for residents:
+    // some evenings, once home, they head to an in-tower venue and back (GDD
+    // §4 residential demand). Weekdays only for now.
     agent.lunchTick = -1;
     if (day % 7 < 5) {
       agent.leaveTick = Math.floor(7.5 * TICKS_PER_HOUR + j1 * 75 * TICKS_PER_MINUTE);
       agent.arriveTick = Math.floor(17.5 * TICKS_PER_HOUR + j2 * 90 * TICKS_PER_MINUTE);
+      if (hashJitter(state.seed, agent.id, day, 8) < state.tuning.residentEveningOutProb) {
+        // After they're home (arrive by ~19:00): a 19:30–21:00 outing.
+        agent.lunchTick = Math.floor(19.5 * TICKS_PER_HOUR + hashJitter(state.seed, agent.id, day, 9) * 90 * TICKS_PER_MINUTE);
+      }
     } else if (j1 < 0.5) {
       // Weekend outing: a couple of hours around midday.
       agent.leaveTick = Math.floor(11 * TICKS_PER_HOUR + j2 * 3 * TICKS_PER_HOUR);
@@ -179,11 +186,22 @@ const SCHEDULES: Record<AgentRole, (state: SimState, agent: Agent, day: number) 
     const j1 = hashJitter(state.seed, agent.id, day, 1);
     const j2 = hashJitter(state.seed, agent.id, day, 2);
     agent.lunchTick = -1;
-    agent.arriveTick =
+    const checkIn =
       jOcc < state.tuning.hotelOccupancy
         ? Math.floor(19 * TICKS_PER_HOUR + j1 * 3.5 * TICKS_PER_HOUR)
         : -1;
+    agent.arriveTick = checkIn;
     agent.leaveTick = Math.floor(7 * TICKS_PER_HOUR + j2 * 2 * TICKS_PER_HOUR);
+    // Guests who check in early enough sometimes dine at an in-tower venue and
+    // return to the room (lunchTick is the outing timer). Gated to check-ins
+    // before 21:00 so the ~45-min outing finishes before midnight.
+    if (
+      checkIn >= 0 &&
+      checkIn < 21 * TICKS_PER_HOUR &&
+      hashJitter(state.seed, agent.id, day, 10) < state.tuning.guestDineProb
+    ) {
+      agent.lunchTick = checkIn + Math.floor(20 * TICKS_PER_MINUTE + hashJitter(state.seed, agent.id, day, 11) * 40 * TICKS_PER_MINUTE);
+    }
   },
 
   housekeeper(state, agent, day) {
@@ -362,6 +380,15 @@ function arriveAtDestination(state: SimState, agent: Agent): void {
       if (agent.role === 'hotelGuest' && agent.intent === 'work') {
         const room = facilityById(state, agent.homeFacilityId);
         if (room) state.cash += state.tuning.facilities[room.kind].nightlyRate;
+      }
+      // A resident/guest returning from their evening outing is done for the
+      // day — consume the timer so it fires at most once (office-worker lunch
+      // deliberately untouched here; see maybeDineOut).
+      if (
+        agent.intent === 'lunch-back' &&
+        (agent.role === 'resident' || agent.role === 'hotelGuest')
+      ) {
+        agent.lunchTick = -1;
       }
       agent.activity = 'settled';
       agent.intent = 'none';
@@ -564,13 +591,17 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
       } else if (agent.role === 'staff') {
         leaveIfDue(agent, tod); // staff work weekends; their own schedule decides
       } else if (agent.role === 'hotelGuest') {
+        // Evening dinner outing first, then the morning checkout window.
+        if (maybeDineOut(state, agent, tod, day)) break;
         // Checkout is a morning affair; the evening check-in must not bounce
         // straight back out just because tod has passed this morning's slot.
         if (tod >= agent.leaveTick && tod < 12 * TICKS_PER_HOUR) leaveIfDue(agent, tod);
       } else if (agent.role === 'housekeeper') {
         tickHousekeeper(state, agent, tod);
       } else {
-        // Resident: head out when scheduled (weekday work / weekend outing).
+        // Resident: evening in-tower outing, else head out when scheduled
+        // (weekday work / weekend outing).
+        if (maybeDineOut(state, agent, tod, day)) break;
         if (
           agent.leaveTick >= 0 &&
           tod >= agent.leaveTick &&
@@ -643,4 +674,33 @@ function startLunchTrip(state: SimState, agent: Agent, day: number): void {
   } else {
     planTrip(agent, 0, 'lunch-out', 140 + (agent.id % 60));
   }
+}
+
+/** Residents/hotel guests dining in-tower (GDD §4 evening demand): like a
+ *  lunch trip but eat-in only — with no in-tower venue they simply stay home,
+ *  so this never adds pointless lobby traffic. Returns whether a trip started;
+ *  spend is credited on arrival (arriveAtDestination), same as lunch. */
+function startDiningOuting(state: SimState, agent: Agent, day: number): boolean {
+  const venues = state.facilities.filter((f) => state.tuning.facilities[f.kind].spendPerVisit > 0);
+  if (venues.length === 0) return false;
+  const jPick = hashJitter(state.seed, agent.id, day, 12);
+  const venue = venues[Math.min(venues.length - 1, Math.floor(jPick * venues.length))];
+  const seatX = venue.x + 2 + (agent.id % Math.max(1, venue.width - 4));
+  planTrip(agent, venue.floor, 'lunch-out', seatX, venue.id);
+  return true;
+}
+
+/** Fire a resident/guest evening dining outing when its timer (`lunchTick`) is
+ *  due and they're home. Returns true if a trip started (caller breaks). The
+ *  outing is single-use per day: the timer is reset here if there's no venue,
+ *  and on the return trip (arriveAtDestination 'lunch-back') otherwise. */
+function maybeDineOut(state: SimState, agent: Agent, tod: number, day: number): boolean {
+  if (agent.lunchTick < 0 || tod < agent.lunchTick) return false;
+  if (agent.floor !== homeFloor(state, agent)) return false; // wait until actually home
+  if (startDiningOuting(state, agent, day)) {
+    agent.lunchTick = tod; // linger anchor for lunch-back-pending
+    return true;
+  }
+  agent.lunchTick = -1; // no venue tonight — stop checking
+  return false;
 }

@@ -14,7 +14,9 @@ import {
   EST_ELEVATOR_WAIT_BASE,
   EST_ELEVATOR_WAIT_PER_QUEUED,
   EST_REMAINING_FLOOR,
+  GUEST_DINE_PROB,
   HOTEL_OCCUPANCY,
+  RESIDENT_EVENING_OUT_PROB,
   MAX_EXPRESS_SHAFTS,
   MAX_SERVICE_SPAN,
   MAX_SHAFTS_PER_ZONE,
@@ -97,6 +99,8 @@ export interface Tuning {
   stressRecoveryPerTick: number;
   stressPerStairFlight: number;
   eatInProb: number; // 0–1
+  residentEveningOutProb: number; // 0–1 — resident evening in-tower dining/shopping
+  guestDineProb: number; // 0–1 — hotel guest evening in-tower dining
   // Noise
   noiseRadiusTiles: number;
   noiseStressPerTick: number;
@@ -166,6 +170,8 @@ export const TUNING_FIELDS: readonly TuningFieldDef[] = [
   { key: 'stressRecoveryPerTick', group: 'Agents & stress', label: 'Stress recovery per tick', min: 0 },
   { key: 'stressPerStairFlight', group: 'Agents & stress', label: 'Stress per stair flight', min: 0 },
   { key: 'eatInProb', group: 'Agents & stress', label: 'Share of lunches eaten in-tower', min: 0, max: 1 },
+  { key: 'residentEveningOutProb', group: 'Agents & stress', label: 'Resident evening outing chance', min: 0, max: 1 },
+  { key: 'guestDineProb', group: 'Agents & stress', label: 'Hotel guest dine-in chance', min: 0, max: 1 },
   { key: 'noiseRadiusTiles', group: 'Noise', label: 'Noise radius (tiles gap)', min: 0 },
   { key: 'noiseStressPerTick', group: 'Noise', label: 'Noise stress per tick per level', min: 0 },
   { key: 'noiseActiveFromHour', group: 'Noise', label: 'Noise starts (hour)', min: 0, max: 24 },
@@ -247,6 +253,8 @@ export function defaultTuning(): Tuning {
     stressRecoveryPerTick: STRESS_RECOVERY_PER_TICK,
     stressPerStairFlight: STRESS_PER_STAIR_FLIGHT,
     eatInProb: EAT_IN_PROB,
+    residentEveningOutProb: RESIDENT_EVENING_OUT_PROB,
+    guestDineProb: GUEST_DINE_PROB,
     noiseRadiusTiles: NOISE_RADIUS_TILES,
     noiseStressPerTick: NOISE_STRESS_PER_TICK,
     noiseActiveFromHour: NOISE_ACTIVE_FROM_HOUR,

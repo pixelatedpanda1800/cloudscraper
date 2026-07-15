@@ -30,6 +30,13 @@ export const NOISE_ACTIVE_TO_HOUR = 22; // ...through the evening rush
  *  the rest still head out via the lobby. */
 export const EAT_IN_PROB = 0.7;
 
+/** In-tower evening demand from non-office residents/guests (GDD §4). Chance,
+ *  per eligible evening, that a resident takes an in-tower dining/shopping
+ *  outing or a checked-in hotel guest dines in-tower. Eat-in only: with no
+ *  venue they simply stay in, so this is pure upside for building commercial. */
+export const RESIDENT_EVENING_OUT_PROB = 0.35;
+export const GUEST_DINE_PROB = 0.5;
+
 /** Satisfaction → consequences (GDD §5). Unit satisfaction (0–100) chases
  *  100 − avg tenant peak stress nightly; below 50 the unit complains (with a
  *  cause), below 25 for two consecutive quarters the tenants leave. Vacant
