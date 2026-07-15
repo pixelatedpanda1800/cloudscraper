@@ -381,15 +381,11 @@ function arriveAtDestination(state: SimState, agent: Agent): void {
         const room = facilityById(state, agent.homeFacilityId);
         if (room) state.cash += state.tuning.facilities[room.kind].nightlyRate;
       }
-      // A resident/guest returning from their evening outing is done for the
-      // day — consume the timer so it fires at most once (office-worker lunch
-      // deliberately untouched here; see maybeDineOut).
-      if (
-        agent.intent === 'lunch-back' &&
-        (agent.role === 'resident' || agent.role === 'hotelGuest')
-      ) {
-        agent.lunchTick = -1;
-      }
+      // Consume the outing/lunch once the round trip is home so it fires at
+      // most once per day. Covers all roles: office-worker lunch (which would
+      // otherwise re-trigger every tick until leaveTick, since lunchTick still
+      // holds the departure tod) and the resident/guest evening dining outing.
+      if (agent.intent === 'lunch-back') agent.lunchTick = -1;
       agent.activity = 'settled';
       agent.intent = 'none';
       break;
