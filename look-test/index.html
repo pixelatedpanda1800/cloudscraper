@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rise from the Sump look test</title>
+<meta name="claude:search" content="Rise from the Sump look test: an interactive visual test for an original cyberpunk tower game, drawn with three.js. Pixel art modules on a drowned pier, two lifts, crowds, neon signs, smog, rain, acid storm, high water and sunlight breaking through. Change weather, time of day, crowd size and power, pan and zoom, and read the frame rate. A game graphics prototype or tech demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#f1ecf7;--dim:#b9aecb;--panel:#1b1528;--key:#33284a;--on:#58e6d0}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden;background:#120e1e;color:var(--ink);font:500 15px/1.35 "Chakra Petch",system-ui,sans-serif}
+body{display:flex;flex-direction:column}canvas{flex:1 1 0;width:100%;min-height:0;height:0;display:block;image-rendering:pixelated;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+header{position:fixed;left:16px;right:168px;top:14px;pointer-events:none;text-shadow:0 1px 0 #120e1e,0 0 8px #120e1e}h1{font-size:22px;line-height:1.1;margin:0 0 4px;font-weight:600}p{margin:0}#cost{color:var(--dim);font-size:13px}#fps{font-variant-numeric:tabular-nums}
+#hide{position:fixed;right:16px;top:14px}
+#dock{flex:none;background:var(--panel);padding:10px 16px 12px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+.bare #dock,.bare header{display:none}fieldset{border:0;padding:0;margin:0;display:flex;align-items:center;gap:2px}legend{float:left;color:var(--dim);margin-right:8px;font-size:14px}
+button{font:inherit;color:var(--ink);background:var(--key);border:0;min-height:40px;padding:0 12px;cursor:pointer}button:hover{background:#463866}button[aria-pressed=true]{background:var(--on);color:#10231f}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}#note{flex:1 1 240px;color:var(--dim);font-size:14px}
+#load,#fail{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+@media(max-width:760px){h1{font-size:18px}#dock{gap:6px 10px;padding:8px 10px;max-height:44vh;overflow:auto}button{padding:0 9px;font-size:14px}legend{display:none}#note{flex-basis:100%;order:9;font-size:13px}}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head><body>
+<canvas id="view" aria-label="Cutaway view of a six-deck tower on a pier in a drowned city"></canvas>
+<p id="load">Painting the city</p><p id="fail" hidden>This browser could not start WebGL 2, which the scene needs.</p>
+<header><h1 id="title">Rise from the Sump look test</h1><p id="fps">Measuring speed</p><p id="cost"></p></header><button id="hide" aria-expanded="true">Hide controls</button>
+<div id="dock">
+<fieldset><legend>Weather</legend><button data-set="weather" value="smog" aria-pressed="false">Smog</button><button data-set="weather" value="rain" aria-pressed="true">Rain</button><button data-set="weather" value="storm" aria-pressed="false">Acid storm</button><button data-set="weather" value="sun" aria-pressed="false">Sun breaks through</button></fieldset>
+<fieldset><legend>Time</legend><button data-set="time" value="dawn" aria-pressed="false">Dawn</button><button data-set="time" value="day" aria-pressed="false">Day</button><button data-set="time" value="dusk" aria-pressed="false">Dusk</button><button data-set="time" value="night" aria-pressed="true">Night</button></fieldset>
+<fieldset><legend>People</legend><button data-set="people" value="200" aria-pressed="true">200</button><button data-set="people" value="1000" aria-pressed="false">1,000</button></fieldset>
+<fieldset><button id="flood">High water</button><button id="cut">Power cut</button><button id="calm">Fewer flashes</button><button id="high">High detail</button></fieldset>
+<fieldset><button id="out" aria-label="Zoom out">Zoom out</button><button id="in" aria-label="Zoom in">Zoom in</button></fieldset>
+<p id="note" role="status"></p></div>
+<script type="module" src="src/main.js"></script></body></html>
