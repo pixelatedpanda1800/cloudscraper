@@ -3,25 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <title>Rise from the Sump</title>
-    <meta name="claude:search" content="Rise from the Sump: an original cyberpunk tower management game in the browser. Watch people walk, queue and ride lifts in a lit pixel art tower on a drowned pier, then build workshops, capsule lofts, noodle counters, lifts and ramps. Zoom, pan, change speed and weather, and click anyone to see where they are going. A city builder and tower simulation game." />
+    <meta name="claude:search" content="Rise from the Sump: an original cyberpunk tower management game in the browser. Start with an empty pier on dark water, raise spines, lay decks and draw lift lines, then run capsule lofts, workshops, fabricators, noodle counters and bathhouses. Keep promises, survive high water, pass the power, flow and trust tests and break through the Lid to daylight. A city builder and tower simulation game with lit pixel art." />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&display=swap" />
     <link rel="stylesheet" href="./src/ui/style.css" />
   </head>
-  <body>
+  <body class="title">
     <canvas id="view" tabindex="0" aria-label="Cutaway view of your tower on Pier Nine. Drag to look around, scroll to zoom, click a person, room or lift to inspect it."></canvas>
     <header id="bar">
-      <h1 id="title">Rise from the Sump</h1>
-      <p id="clock"></p>
+      <div id="dials"></div>
       <p id="funds"></p>
+      <p id="clock"></p>
+      <p id="sky"></p>
+      <p id="charge"></p>
       <p id="people"></p>
-      <p id="lifts"></p>
     </header>
     <nav id="build" aria-label="Build"></nav>
-    <aside id="panel" aria-label="Inspector" hidden></aside>
-    <aside id="tuning" aria-label="Tuning" hidden></aside>
+    <button id="strip" type="button" aria-label="Altitude. Click to look at that height."></button>
+    <aside id="side">
+      <div id="panel" aria-label="Details" hidden></div>
+      <div id="asks" aria-label="Requests and promises"></div>
+    </aside>
+    <aside id="tuning" aria-label="Playtest numbers" hidden></aside>
+    <ol id="news" aria-label="News" aria-live="polite"></ol>
     <p id="note" role="status"></p>
+    <p id="tip" hidden></p>
+    <p id="big" hidden></p>
     <footer id="dock"></footer>
+    <section id="tally" role="dialog" aria-label="The Tally" hidden></section>
+    <div id="cover"><section id="menu" role="dialog" aria-label="Title menu"></section></div>
     <p id="load">Painting the city</p>
     <p id="fail" hidden></p>
     <script type="module" src="/src/main.ts"></script>

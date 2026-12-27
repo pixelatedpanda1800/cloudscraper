@@ -49,7 +49,7 @@ export function paintCity(): City {
     if (i % 3 === 1) for (const [a, b] of [[40, 438], [53, 438], [46, 426]]) s.pen(wet).box(x + a, b, 12, 12, '#96744a', '#cca46c', '#54402a', 6).r(x + a + 5, b + 1, 2, 10, '#6a5034', 7);
   }
   // Two ticket machines by the landing where the boats come in
-  for (const [x, c] of [[PIER.x0 + 640, TEAL], [PIER.x0 + 660, SODIUM]] as [number, string][]) {
+  for (const [x, c] of [[PIER.x0 + 470, TEAL], [PIER.x0 + 490, SODIUM]] as [number, string][]) {
     s.pen({ flags: EXPOSED, metal: 5, gloss: 160 }).box(x, 420, 17, 30, '#38505a', '#74949c', '#1c2c34', 6).g(x + 2, 423, 9, 19, c, .55);
     for (let j = 0; j < 4; j++) for (let i = 0; i < 3; i++) s.r(x + 3 + i * 3, 424 + j * 5, 2, 3, ['#ffffff', '#f0d090', '#7cb8b0'][R() * 3 | 0], 3);
     s.g(x + 13, 428, 2, 3, '#ffffff', .9); light(x + 6, 436, 52, c, { k: .75 });

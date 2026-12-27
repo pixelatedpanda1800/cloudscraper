@@ -1,15 +1,12 @@
-import { buildScenario, run } from '../src/sim/sim';
 import { TICKS_PER_DAY } from '../src/sim/constants';
+import { newGame } from '../src/sim/scenarios';
+import { run } from '../src/sim/sim';
 
-/** Perf check: simulate full days of 1,000-agent tower, report ticks/sec.
- *  Budget: 20 tps needed at 1×; we want ≥ 100k tps headroom for 8× + bigger towers. */
-const s = buildScenario({ seed: 7, officeFloors: 14, shafts: 6, carsPerShaft: 3, officesPerFloor: 12 });
-console.log(`agents: ${s.agents.length}, floors: ${s.floors}, shafts: ${s.shafts.length}`);
-
-const DAYS = 5;
+/** Speed check on a finished Sump. Normal speed needs 20 ticks a second and
+ *  the fastest setting 160; keep at least 10,000 so bigger towers have room. */
+const s = newGame('full');
+const people = s.agents.filter((a) => !a.gone && !a.crate).length;
 const t0 = performance.now();
-run(s, TICKS_PER_DAY * DAYS);
-const ms = performance.now() - t0;
-const tps = Math.round((TICKS_PER_DAY * DAYS) / (ms / 1000));
-console.log(`${DAYS} sim-days (${TICKS_PER_DAY * DAYS} ticks) in ${Math.round(ms)}ms → ${tps.toLocaleString()} ticks/sec`);
-console.log(`headroom vs 20 tps realtime: ${Math.round(tps / 20).toLocaleString()}×`);
+run(s, TICKS_PER_DAY * 2);
+const rate = Math.round((TICKS_PER_DAY * 2) / ((performance.now() - t0) / 1000));
+console.log(`${people} people, ${s.modules.length} modules, ${s.lines.length} lines: ${rate.toLocaleString('en-US')} ticks a second`);

@@ -1,19 +1,15 @@
-import { hashState } from './sim/sim';
-import type { LoggedAction, SimState } from './sim/sim';
+import { dayOf } from './sim/clock';
+import { hashState } from './sim/hash';
+import type { LoggedAction } from './sim/actions';
+import type { SimState } from './sim/types';
 
-/** Local save/load (M1). The save file is the same shape the server saves
- *  will use (GDD §12): a full snapshot plus the session's action log, with a
- *  state hash so corruption is detected instead of loaded. Lives outside
- *  src/sim/ — the sim never touches browser APIs or wall-clock time; the
- *  timestamps here are UI metadata only. */
+/** Local saves. The file has the shape the server will use (GDD §12): a full
+ *  snapshot plus the action log, with a hash so damage is noticed instead of
+ *  loaded. The times here are for display and never reach the simulation. */
 
-// v2: SimState gained `tuning`. v3: shafts gained a `type` + varying spans and
-// tuning gained the placement rules. v4: express speed/capacity multipliers.
-// v5: tuning gained resident/guest evening-dining probabilities. Each is
-// covered by the hash, so older saves can't be verified and are invalid.
-// v6: the hash covers every field of the state; facilities gained `soldFor`
-// and agents `stressStrandedToday`.
-export const SAVE_VERSION = 6;
+/** 7: the Sump chapter. Saves from the prototype can't be carried over. */
+export const SAVE_VERSION = 7;
+export const SLOTS = ['tower-1', 'tower-2', 'tower-3'];
 
 export interface SaveFile {
   version: number;
@@ -87,12 +83,9 @@ export async function loadLocal(slot: string): Promise<SaveFile | null> {
   return json ? decodeSave(json) : null;
 }
 
-/** Newest valid save across the given slots (manual save vs autosave). */
-export async function loadNewest(slots: string[]): Promise<SaveFile | null> {
-  let best: SaveFile | null = null;
-  for (const slot of slots) {
-    const f = await loadLocal(slot);
-    if (f && (!best || f.savedAtIso > best.savedAtIso)) best = f;
-  }
-  return best;
+/** A line about each slot for the title menu. */
+export interface SlotInfo { slot: string; day: number; people: number; savedAtIso: string; through: boolean }
+export async function listSlots(): Promise<(SlotInfo | null)[]> {
+  const files = await Promise.all(SLOTS.map(loadLocal));
+  return files.map((f, i) => f && { slot: SLOTS[i], day: dayOf(f.state.tick) + 1, people: f.state.agents.filter((a) => !a.gone && !a.crate).length, savedAtIso: f.savedAtIso, through: f.state.charter.stage === 'through' });
 }

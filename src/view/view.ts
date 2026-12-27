@@ -2,12 +2,12 @@ import { PROPS as P, paintPeople, paintProps } from './cast';
 import { SKY_H, SKY_W, lamp, paintCity, paintSkyline } from './city';
 import { Crowd } from './crowd';
 import { Gfx, type LampField, type Light, type Sheet } from './gfx';
-import { BAY, CAB_H, DECK, GROUND, H, LANE_W, PIER, SEA, TILE, W, feetY, laneX, tileX, toFloor, toTile } from './layout';
+import { BAY, CAB_H, CAB_W, DECK, GROUND, H, HIGH_SEA, PIER, SEA, W, bayX, cabX, feetY, toBay, toFloor } from './layout';
 import { paintPieces, type Piece, type Pieces } from './modules';
 import { ADVERT, ARC, BEACON, INTERIOR, SIGN, type Rect } from './paint';
-import { deckSpans, type Footprint } from './structure';
-import { STAIR_WIDTH } from '../sim/constants';
-import { ROOM_DIRTY, ROOM_STRIDE, ROOM_VACANT, type Selection, type Snapshot, type Structure } from '../worker/protocol';
+import { deckSpans, topFloor, type Footprint } from './structure';
+import { FLOORS } from '../sim/constants';
+import { NO_MOOD, ROOM_CUT_OFF, ROOM_DARK, ROOM_GLOW, ROOM_HEAT, ROOM_LEAK, ROOM_NOISE, ROOM_OPEN, ROOM_STRIDE, ROOM_VACANT, type Selection, type Snapshot, type Structure } from '../worker/protocol';
 
 type RGB = number[];
 interface Air { amb: RGB; a: RGB; b: RGB; haze: RGB; stars: number; sun: number }
@@ -21,15 +21,15 @@ const TIMES: Record<'dawn' | 'day' | 'dusk' | 'night', Air> = {
 };
 /** The light at each hour of the simulation's clock, blended in between. */
 const HOURS: [number, keyof typeof TIMES][] = [[0, 'night'], [4.5, 'night'], [6.5, 'dawn'], [9, 'day'], [16.5, 'day'], [18.5, 'dusk'], [21, 'night'], [24, 'night']];
-/** drop: colour of falling water. In the Sump rain arrives as brown drips. */
+/** The three skies of the Sump (GDD §8) and the one behind them. drop: colour
+ *  of falling water, which under the Lid is brown. */
 const SKIES = {
-  smog: { rain: .05, wet: .55, fog: .85, wind: .02, dim: .95, lid: 1, sun: 0, drop: [1.7, 1.15, .7] },
-  rain: { rain: .62, wet: 1, fog: .55, wind: .13, dim: .92, lid: .8, sun: 0, drop: [1, 1.04, 1.08] },
-  storm: { rain: 1, wet: 1, fog: .7, wind: .34, dim: .74, lid: .9, sun: 0, drop: [.95, 1.25, .6] },
+  haze: { rain: .05, wet: .55, fog: .55, wind: .02, dim: 1, lid: 1, sun: 0, drop: [1.7, 1.15, .7] },
+  smog: { rain: 0, wet: .4, fog: 1, wind: .01, dim: .82, lid: 1, sun: 0, drop: [1.7, 1.15, .7] },
+  drips: { rain: .55, wet: 1, fog: .55, wind: .05, dim: .92, lid: .95, sun: 0, drop: [1.35, 1.02, .72] },
   sun: { rain: 0, wet: .45, fog: .3, wind: .04, dim: 1.12, lid: .95, sun: 1, drop: [1, 1, 1] },
 };
 const FIELDS = ['rain', 'wet', 'fog', 'wind', 'dim', 'lid', 'sun'] as const;
-export type Weather = keyof typeof SKIES;
 
 const mixTo = (a: number, b: number, k: number): number => a + (b - a) * k;
 const airAt = (hour: number): Air => {
@@ -38,30 +38,33 @@ const airAt = (hour: number): Air => {
   return { amb: m(p.amb, q.amb), a: m(p.a, q.a), b: m(p.b, q.b), haze: m(p.haze, q.haze), stars: mixTo(p.stars, q.stars, k), sun: mixTo(p.sun, q.sun, k) };
 };
 
-/** Selected thing and build outline, drawn on top. */
-export interface Overlay { selection: Selection | null; ghost: (Footprint & { ok: boolean }) | null }
+/** Ways of colouring the tower by what the player wants to know (GDD §11). */
+export const LAYERS = ['none', 'flow', 'power', 'spill', 'trust', 'goods'] as const;
+export type Layer = (typeof LAYERS)[number];
+/** Selected thing, build outline and what it would reach, drawn on top. */
+export interface Overlay { selection: Selection | null; ghost: (Footprint & { ok: boolean }) | null; reach: Footprint[]; layer: Layer }
 
 const MAX_LIGHTS = 640;
-const LID_REST = 5; // the Lid hangs as painted above a tower of up to this many decks, then rides on its roof
+const LID_Y = feetY(FLOORS) - 60; // the Lid hangs just over deck 12
 interface RoomLight { light: Light; room: number } // room: index in Structure.facilities, -1 = always on
 const NOWHERE: Sheet = { begin() {}, put() {}, end() {} }; // for pieces whose sprites are laid every frame
-export interface Spot { x: number; y: number; tile: number; floor: number }
+export interface Spot { x: number; y: number; bay: number; floor: number }
 
 /** The three.js picture of the tower. Give it structures and snapshots from the
  *  worker, then call frame() once per display frame. */
 export class TowerView {
-  weather: Weather = 'rain';
-  calm = false; // fewer flashes
-  high = true; // full rain and small lamps
+  calm = false; // fewer flashes and no shaking
+  high = true; // small lamps
+  mild = false; // thinner rain and haze
   readonly crowd = new Crowd();
   readonly stats = { lights: 0, w: 0, h: 0, scale: 1 };
   private gfx: Gfx; private field: LampField; private pieces: Pieces; private cityLights: Light[]; private citySteam: [number, number][];
-  private far: Sheet; private tower: Sheet; private roomSheet: Sheet; private built: Sheet; private behind: Sheet; private inside: Sheet; private over: Sheet; private rails: Sheet; private outside: Sheet; private water: Sheet; private marks: Sheet;
+  private far: Sheet; private tower: Sheet; private roomSheet: Sheet; private built: Sheet; private behind: Sheet; private inside: Sheet; private over: Sheet; private rails: Sheet; private outside: Sheet; private water: Sheet; private marks: Sheet; private banner: Sheet;
   private cam = { x: 0, y: 0 }; private size = { w: 640, h: 360 }; private zoomBy = 0; private placed = false;
   private structure: Structure | null = null; private roomLights: RoomLight[] = []; private roomPower: Float32Array = new Float32Array(0); private snapshot: Snapshot | null = null;
   private rooms: { i: number; x: number; y: number; piece: Piece }[] = [];
-  private t = 0; private flash = 0; private nextBolt = 5; private lidY = 0; private lidTo = 0; private roofY = GROUND;
-  private now = { ...SKIES.rain, drop: [...SKIES.rain.drop] };
+  private t = 0; private sea = SEA; private roofY = GROUND; private midX = W / 2;
+  private now = { ...SKIES.haze, drop: [...SKIES.haze.drop] };
   private cabLight = lamp(0, 0, 66, '#ffd9a0', { z: 16, seg: [3, 0], ext: 0 });
   private boatLight = lamp(0, 0, 84, '#ffd898', { z: 16 }); private droneLight = lamp(0, 0, 40, '#80ffe0', { z: 16 });
 
@@ -76,7 +79,7 @@ export class TowerView {
     this.tower = g.sheet(this.pieces.art, 3000); this.roomSheet = g.sheet(this.pieces.art, 1200); this.built = g.sheet(this.pieces.art, 2000);
     this.behind = g.sheet(props, 200); this.inside = g.sheet(people, 4000, 1, INTERIOR); this.over = g.sheet(props, 1400); this.rails = g.sheet(this.pieces.art, 3000);
     this.outside = g.sheet(people, 2000); still(g.sheet(city.front), (s) => s.put(0, 444, [0, 0, city.front.w, city.front.h]));
-    this.water = g.sheet(props, 12); this.marks = g.sheet(props, 900);
+    this.water = g.sheet(props, 12); this.banner = g.sheet(this.pieces.art, 2); this.marks = g.sheet(props, 1600);
     this.field = g.lampField(MAX_LIGHTS); g.weather(24); g.u.uPier.value.set(PIER.x0, PIER.x1);
     this.resize();
   }
@@ -87,14 +90,14 @@ export class TowerView {
     const d = Math.min(devicePixelRatio || 1, 3), pw = Math.max(2, Math.round(this.canvas.clientWidth * d)), ph = Math.max(2, Math.round(this.canvas.clientHeight * d));
     // Whole-number zoom keeps pixels square. The widest view is capped so that
     // zooming out never asks for more pixels than a fanless laptop can light.
-    const fit = Math.max(1, Math.round(ph / 560)), least = Math.max(1, Math.ceil(pw / 1900)), scale = Math.min(9, Math.max(least, fit + this.zoomBy));
+    const fit = Math.max(1, Math.round(ph / 480)), least = Math.max(1, Math.ceil(pw / 1900)), scale = Math.min(9, Math.max(least, fit + this.zoomBy));
     this.zoomBy = scale - fit;
     const w = Math.ceil(pw / scale), h = Math.ceil(ph / scale);
     if (this.placed) { this.cam.x += (this.size.w - w) / 2; this.cam.y += (this.size.h - h) / 2; }
     this.size = { w, h }; Object.assign(this.stats, { w, h, scale }); this.gfx.size(pw, ph, scale); this.clamp();
   }
   private clamp(): void {
-    const { w, h } = this.size, c = this.cam, top = feetY(this.structure?.floors ?? 8) - 120;
+    const { w, h } = this.size, c = this.cam, top = feetY(FLOORS) - 150;
     c.x = w > W ? (W - w) / 2 : Math.min(W - w, Math.max(0, c.x)); c.y = Math.min(H - h, Math.max(Math.min(top, H - h), c.y));
   }
   /** Zoom one step, keeping the point under the pointer still. */
@@ -108,82 +111,94 @@ export class TowerView {
   centre(x: number, y: number): void { this.cam.x = x - this.size.w / 2; this.cam.y = y - this.size.h / 2; this.clamp(); }
   /** Frame the tower from the waterline up. */
   home(): void {
-    this.zoomBy = 0; this.resize(); if (!this.structure) return; const s = deckSpans(this.structure), wide = s[0];
-    this.placed = true; this.centre(wide ? tileX((wide.x0 + wide.x1) / 2) : W / 2, H - this.size.h / 2);
+    this.zoomBy = 0; this.resize(); this.placed = true; this.centre(W / 2, H - this.size.h / 2);
   }
+  /** Look at this floor, keeping the zoom. */
+  goTo(floor: number): void { this.centre(this.cam.x + this.size.w / 2, feetY(floor) - DECK / 2); }
+  /** Lowest and highest floors in the picture, for the altitude strip. */
+  get visible(): [number, number] { return [(GROUND - this.cam.y - this.size.h) / DECK, (GROUND - this.cam.y) / DECK]; }
   spot(clientX: number, clientY: number): Spot {
     const r = this.canvas.getBoundingClientRect(), x = this.cam.x + (clientX - r.left) / r.width * this.size.w, y = this.cam.y + (clientY - r.top) / r.height * this.size.h;
-    return { x, y, tile: toTile(x), floor: y > GROUND && y < GROUND + 14 ? 0 : toFloor(y) };
+    return { x, y, bay: toBay(x), floor: y > GROUND && y < GROUND + 14 ? 0 : toFloor(y) };
   }
   showSelection(sel: Selection): void {
     const b = this.boundsOf(sel); if (!b) return; const x = b[0] + b[2] / 2, y = b[1] + b[3] / 2, m = 60;
-    if (sel.type === 'shaft') { if (x < this.cam.x + m || x > this.cam.x + this.size.w - m) this.centre(x, this.cam.y + this.size.h / 2); return; }
+    if (sel.type === 'line' || sel.type === 'spine') { if (x < this.cam.x + m || x > this.cam.x + this.size.w - m) this.centre(x, this.cam.y + this.size.h / 2); return; }
     if (x < this.cam.x + m || x > this.cam.x + this.size.w - m || y < this.cam.y + m || y > this.cam.y + this.size.h - m) this.centre(x, y);
   }
 
-  // ---- Picking: people first, then cabs and lifts, then ramps and rooms
-  pick({ x, y, tile, floor }: Spot): Selection | null {
-    const s = this.structure; if (!s) return null;
+  // ---- Picking: people first, then lines and spines, then ramps and rooms
+  pick({ x, y, bay, floor }: Spot): Selection | null {
     const person = this.crowd.pick(x, y); if (person !== null) return { type: 'agent', id: person };
-    const cab = this.crowd.pickCab(x, y); if (cab !== null) return { type: 'shaft', id: s.shafts[cab].id };
-    const shaft = s.shafts.find((q) => floor >= q.low && floor <= q.high && x >= laneX(q.x) && x <= laneX(q.x) + LANE_W); if (shaft) return { type: 'shaft', id: shaft.id };
-    const ramp = s.stairs.find((q) => (floor === q.floorLow || floor === q.floorLow + 1) && tile >= q.x && tile < q.x + STAIR_WIDTH); if (ramp) return { type: 'stair', id: ramp.id };
-    const span = deckSpans(s)[0];
-    const room = s.facilities.find((f) => f.floor === floor && tile >= f.x && tile < f.x + f.width && (f.kind !== 'lobby' || f.floor > 0 || (span !== null && tile >= span.x0 && tile < span.x1)));
-    return room ? { type: 'facility', id: room.id } : null;
+    return this.pickBuilt({ x, y, bay, floor });
+  }
+  /** The same, looking past people. */
+  pickBuilt({ x, bay, floor }: Spot): Selection | null {
+    const s = this.structure, b = Math.floor(bay); if (!s) return null;
+    const spine = s.spines.find((p) => p.bay === b && floor <= p.top && floor >= 0);
+    if (spine) { const track = x < bayX(b) + BAY / 2 ? 0 : 1, line = s.lines.find((l) => l.spine === spine.id && l.track === track && floor >= l.low && floor <= l.high); return line ? { type: 'line', id: line.id } : { type: 'spine', id: spine.id }; }
+    const crown = s.modules.find((m) => m.kind === 'crown'); if (crown && floor >= crown.floor + 1 && Math.abs(bay - crown.x - .5) < 1.5) return { type: 'module', id: crown.id };
+    const ramp = s.ramps.find((q) => (floor === q.floor || floor === q.floor + 1) && b === q.x); if (ramp) return { type: 'ramp', id: ramp.id };
+    const room = s.modules.find((m) => m.kind !== 'crown' && m.floor === floor && b >= m.x && b < m.x + m.width); return room ? { type: 'module', id: room.id } : null;
   }
   private boundsOf(sel: Selection): Rect | null {
     const s = this.structure; if (!s) return null;
+    const column = (bay: number, low: number, high: number, x = bayX(bay) - 1, w = BAY + 2): Rect => [x, feetY(high + 1) + 3, w, (high - low + 1) * DECK - 2];
     switch (sel.type) {
       case 'agent': { const p = this.crowd.where(sel.id); return p && [p.x - 8, p.y - 27, 16, 29]; }
-      case 'shaft': { const q = s.shafts.find((v) => v.id === sel.id); return q ? [laneX(q.x) - 2, feetY(q.high + 1) + 3, LANE_W + 4, (q.high - q.low + 1) * DECK - 2] : null; }
-      case 'stair': { const q = s.stairs.find((v) => v.id === sel.id); return q ? [tileX(q.x), feetY(q.floorLow + 2) + 5, STAIR_WIDTH * TILE, DECK * 2 - 5] : null; }
-      case 'facility': { const f = s.facilities.find((v) => v.id === sel.id); if (!f) return null; const span = f.kind === 'lobby' && f.floor === 0 ? deckSpans(s)[0] : null, x0 = span?.x0 ?? f.x, x1 = span?.x1 ?? f.x + f.width; return [tileX(x0), feetY(f.floor + 1) + 5, (x1 - x0) * TILE, DECK - 5]; }
+      case 'spine': { const p = s.spines.find((v) => v.id === sel.id); return p ? column(p.bay, 0, p.top) : null; }
+      case 'line': { const l = s.lines.find((v) => v.id === sel.id), p = s.spines.find((v) => v.id === l?.spine); return l && p ? column(p.bay, l.low, l.high, cabX(p.bay, l.track) - 2, CAB_W + 4) : null; }
+      case 'ramp': { const q = s.ramps.find((v) => v.id === sel.id); return q ? [bayX(q.x), feetY(q.floor + 2) + 5, BAY, DECK * 2 - 5] : null; }
+      case 'module': { const m = s.modules.find((v) => v.id === sel.id); if (!m) return null; return m.kind === 'crown' ? [bayX(m.x) - 48, feetY(m.floor + 1) - 96, 144, 96] : [bayX(m.x), feetY(m.floor + 1) + 5, m.width * BAY, DECK - 5]; }
     }
   }
 
   // ---- The tower itself: laid out again only when something is built or removed
   setStructure(s: Structure): void {
     const first = this.structure === null; this.structure = s;
-    const spans = deckSpans(s), p = this.pieces, lights: RoomLight[] = [], steam: [number, number][] = [...this.citySteam], back = this.tower, front = this.rails;
-    this.crowd.setStructure(s, spans[0]);
-    const lay = (sheet: Sheet, piece: Piece, x: number, y: number, room = -1, w = piece.uv[2]): void => {
-      sheet.put(x, y, w === piece.uv[2] ? piece.uv : [piece.uv[0], piece.uv[1], w, piece.uv[3]], 0, 1);
-      for (const l of piece.lights) if (l.x < w) lights.push({ room, light: { ...l, x: l.x + x, y: l.y + y, clip: l.ext ? l.clip : [x, y, x + w, y + l.clip[3]] } });
+    const spans = deckSpans(s), p = this.pieces, lights: RoomLight[] = [], steam: [number, number][] = [...this.citySteam], back = this.tower, front = this.rails, top = topFloor(s);
+    this.crowd.setStructure(s);
+    const lay = (sheet: Sheet, piece: Piece, x: number, y: number, room = -1): void => {
+      sheet.put(x, y, piece.uv, 0, 1);
+      for (const l of piece.lights) lights.push({ room, light: { ...l, x: l.x + x, y: l.y + y, clip: l.ext ? l.clip : [x + l.clip[0], y + l.clip[1], x + l.clip[2], y + l.clip[3]] } });
       for (const [a, b] of piece.steam) if (steam.length < 24) steam.push([x + a, y + b]);
     };
-    const run = (sheet: Sheet, set: Piece[], x0: number, x1: number, y: number): void => { for (let x = x0, i = 0; x < x1; x += BAY, i++) lay(sheet, set[(i * 7 + Math.abs(y)) % set.length], x, y, -1, Math.min(BAY, x1 - x)); };
+    const rooms = s.modules.filter((m) => m.kind !== 'crown'), covered = (f: number, b: number) => rooms.some((m) => m.floor === f && b >= m.x && b < m.x + m.width);
 
     back.begin(); front.begin();
-    spans.forEach((d, f) => {
-      if (!d) return; const x0 = tileX(d.x0), x1 = tileX(d.x1), top = feetY(f + 1);
-      const concourse = f > 0 && s.facilities.some((q) => q.kind === 'lobby' && q.floor === f);
-      run(back, f === 0 ? p.hall : concourse ? p.concourse : p.walkway, x0, x1, top + 5);
-      if (f > 0) { run(back, [p.plate], x0, x1, top + DECK); run(front, [p.rail], x0, x1, top + DECK - 7); }
-      run(back, [p.plate], x0, x1, top); lay(back, p.post, x0 - 6, top); lay(back, p.post, x1, top);
-    });
-    this.roomPower = new Float32Array(s.facilities.length).fill(1);
-    this.rooms = s.facilities.flatMap((f, i) => { if (f.kind === 'lobby') return []; const set = p.rooms[f.kind], piece = set[(Math.imul(f.id + 7, 0x9e3779b1) >>> 12) % set.length]; return [{ i, x: tileX(f.x), y: feetY(f.floor + 1) + 5, piece }]; });
+    spans.forEach((runs, f) => { for (const { x0, x1 } of runs) {
+      const up = feetY(f + 1), a = bayX(x0), z = bayX(x1);
+      for (let b = x0; b < x1; b++) { if (!covered(f, b)) lay(back, p.walkway[(b * 7 + f) % p.walkway.length], bayX(b), up + 5); lay(back, p.plate, bayX(b), up + DECK); lay(back, p.plate, bayX(b), up); lay(front, p.rail, bayX(b), up + DECK - 7); }
+      lay(back, p.post, a - 6, up); lay(back, p.post, z, up);
+    } });
+    for (const m of rooms) if (m.floor === 0) { // on the pier every room brings its own walls and roof
+      for (let b = m.x; b < m.x + m.width; b++) lay(back, p.plate, bayX(b), feetY(1));
+      if (!covered(0, m.x - 1)) lay(back, p.post, bayX(m.x) - 6, feetY(1)); if (!covered(0, m.x + m.width)) lay(back, p.post, bayX(m.x + m.width), feetY(1));
+    }
+    this.roomPower = new Float32Array(s.modules.length).fill(1);
+    this.rooms = s.modules.flatMap((m, i) => { if (m.kind === 'crown') return []; const set = p.rooms[m.kind], piece = set[(Math.imul(m.id + 7, 0x9e3779b1) >>> 12) % set.length]; return [{ i, x: bayX(m.x), y: feetY(m.floor + 1) + 5, piece }]; });
     for (const r of this.rooms) lay(NOWHERE, r.piece, r.x, r.y, r.i);
     back.end();
     const built = this.built; built.begin();
-    for (const st of s.stairs) lay(built, p.ramp, tileX(st.x), feetY(st.floorLow + 2) + 5);
-    for (const q of s.shafts) for (let f = q.low; f <= q.high; f++) {
-      lay(built, spans[f] ? p.lane[q.type] : p.laneOpen, laneX(q.x), feetY(f + 1)); if (f === q.high) lay(built, p.laneTop, laneX(q.x), feetY(f + 1) - 14);
-      if (spans[f] || f === q.low) lay(front, p.sill, laneX(q.x), feetY(f) - 1);
+    for (const r of s.ramps) lay(built, p.ramp, bayX(r.x), feetY(r.floor + 2) + 5);
+    for (const q of s.spines) for (let f = 0; f <= q.top; f++) {
+      const x = bayX(q.bay), y = feetY(f + 1), indoors = f === 0 ? covered(0, q.bay) : s.plates[f] !== 0;
+      lay(built, indoors ? p.lane : p.laneOpen, x, y); lay(front, p.sill, x, feetY(f) - 1); if (f === q.top) lay(built, p.laneTop, x, y - 14);
+      for (const l of s.lines) if (l.spine === q.id && f >= l.low && f <= l.high) { const cx = cabX(q.bay, l.track); lay(built, p.track, cx + 9, y); if (l.stops.includes(f)) lay(front, p.stop, cx + 8, feetY(f) - 2); }
     }
     // Roof garden, name board and street signs belong to the tallest deck
-    let roof = 0; spans.forEach((d, f) => { if (d) roof = f; }); const d = spans[roof];
-    this.roofY = feetY(roof + 1); this.lidTo = Math.min(0, (LID_REST - roof) * DECK);
-    if (d && roof > 0) {
-      const x0 = tileX(d.x0), x1 = tileX(d.x1), taken = s.shafts.filter((q) => q.high > roof).map((q) => laneX(q.x)), free = (x: number, w: number) => x >= x0 && x + w <= x1 && taken.every((l) => x + w < l - 4 || x > l + LANE_W + 4);
-      const board = [x0 + 24, x1 - 220, x0 + 8].find((x) => free(x, 82)); if (board !== undefined) lay(built, p.board, board, this.roofY - 38);
-      const kit: [Piece, number][] = [[p.roof[0], x1 - 122], [p.roof[1], x1 - 40], [p.roof[2], x0 + 118], [p.roof[2], x1 - 186]]; for (const [piece, x] of kit) if (free(x, piece.uv[2]) && (board === undefined || x > board + 86 || x + piece.uv[2] < board - 4)) lay(built, piece, x, this.roofY - piece.uv[3] + (piece === p.roof[2] ? 3 : 0));
-      const mid = spans[Math.ceil(roof / 2)]; if (mid && roof > 1) { lay(built, p.signs[0], tileX(mid.x1) + 6, feetY(Math.ceil(roof / 2)) - 36); lay(built, p.signs[1], tileX(mid.x0) - 30, feetY(Math.ceil(roof / 2)) - 48); }
-      this.gfx.u.uRoof.value.set(x0, x1, this.roofY);
+    const roof = spans.reduce((n, d, f) => (d.length ? f : n), 0), d = spans[roof].reduce<{ x0: number; x1: number } | null>((n, q) => (!n || q.x1 - q.x0 > n.x1 - n.x0 ? q : n), null);
+    this.roofY = feetY(top + 1);
+    if (d) {
+      const y = feetY(roof + 1), x0 = bayX(d.x0), x1 = bayX(d.x1), taken = s.spines.filter((q) => q.top >= roof).map((q) => bayX(q.bay)), free = (x: number, w: number) => x >= x0 && x + w <= x1 && taken.every((l) => x + w < l - 4 || x > l + BAY + 4);
+      const board = [x0 + 24, x1 - 220, x1 - 100, x0 + 8].find((x) => free(x, 82)); if (board !== undefined) lay(built, p.board, board, y - 38);
+      const kit: [Piece, number][] = [[p.roof[0], x1 - 122], [p.roof[1], x1 - 40], [p.roof[2], x0 + 118], [p.roof[2], x1 - 186]]; for (const [piece, x] of kit) if (free(x, piece.uv[2]) && (board === undefined || x > board + 86 || x + piece.uv[2] < board - 4)) lay(built, piece, x, y - piece.uv[3] + (piece === p.roof[2] ? 3 : 0));
+      const half = Math.ceil(roof / 2), mid = spans[half]; if (mid.length && roof > 1) { lay(built, p.signs[0], bayX(mid[mid.length - 1].x1) + 6, feetY(half) - 36); lay(built, p.signs[1], bayX(mid[0].x0) - 30, feetY(half) - 48); }
+      this.gfx.u.uRoof.value.set(x0, x1, y);
     } else this.gfx.u.uRoof.value.set(PIER.x0, PIER.x1, GROUND + 4);
-    built.end(); front.end(); this.roomLights = lights; this.gfx.steam(steam); this.gfx.u.uMidX.value = d ? (tileX(d.x0) + tileX(d.x1)) / 2 : W / 2;
-    if (first) { this.lidY = this.lidTo; this.home(); }
+    built.end(); front.end(); this.roomLights = lights; this.gfx.steam(steam);
+    const crown = s.modules.find((m) => m.kind === 'crown'); this.midX = crown ? bayX(crown.x) + BAY / 2 : bayX(s.spines[0]?.bay ?? 14) + BAY / 2; this.gfx.u.uMidX.value = this.midX;
+    if (first) this.home();
   }
 
   setSnapshot(snap: Snapshot, now: number): void { this.snapshot = snap; this.crowd.push(snap, now); }
@@ -192,34 +207,43 @@ export class TowerView {
   frame(nowMs: number, dt: number, speed: number, overlay: Overlay): void {
     this.t += dt; const { gfx } = this;
     this.crowd.update(nowMs, dt, speed);
-    this.air(dt); this.power(dt);
+    this.air(dt); this.power(dt, overlay.selection);
     this.traffic(); this.people(overlay); this.light();
-    gfx.u.uCam.value.set(Math.round(this.cam.x), Math.round(this.cam.y)); gfx.render();
+    // The Lidbreaker going through is the one thing that shakes the picture.
+    const since = this.snapshot?.hud.sinceThrough ?? -1, shake = !this.calm && since >= 0 && since < 2.5 ? (2.5 - since) * 2 : 0;
+    gfx.u.uCam.value.set(Math.round(this.cam.x + Math.sin(this.t * 61) * shake), Math.round(this.cam.y + Math.sin(this.t * 47) * shake)); gfx.render();
   }
 
   private air(dt: number): void {
-    const u = this.gfx.u, n = this.now, q = SKIES[this.weather], T = airAt(this.snapshot?.hud.hour ?? 6), k = 1 - Math.exp(-dt * 1.8);
-    for (const f of FIELDS) n[f] = mixTo(n[f], q[f], k); n.drop = n.drop.map((v, i) => mixTo(v, q.drop[i], k)); this.lidY = mixTo(this.lidY, this.lidTo, k);
-    const m = n.dim, sun = n.sun * T.sun, blue = (c: RGB, o: RGB, g: number): RGB => c.map((v, i) => mixTo(v, o[i], sun * g) * m);
+    const u = this.gfx.u, n = this.now, h = this.snapshot?.hud, since = h?.sinceThrough ?? -1, q = SKIES[since >= 0 ? 'sun' : h?.weather ?? 'haze'], T = airAt(h?.hour ?? 6), k = 1 - Math.exp(-dt * (since >= 0 ? .5 : 1.2));
+    for (const f of FIELDS) n[f] = mixTo(n[f], q[f], k); n.drop = n.drop.map((v, i) => mixTo(v, q.drop[i], k));
+    // The first light is always shown, whatever the hour it happens.
+    const m = n.dim, sun = n.sun * (since >= 0 ? Math.max(T.sun, Math.min(1, Math.max(0, (40 - since) / 15))) : T.sun), blue = (c: RGB, o: RGB, g: number): RGB => c.map((v, i) => mixTo(v, o[i], sun * g) * m), thin = this.mild ? .45 : 1;
     u.uAmb.value.setRGB(...blue(T.amb, [.90, .88, .82], .8)); u.uSkyA.value.setRGB(...blue(T.a, [.20, .48, .80], .95)); u.uSkyB.value.setRGB(...blue(T.b, [.86, .84, .70], .75)); u.uHaze.value.setRGB(...T.haze.map((v) => v * m));
-    u.uStars.value = T.stars * (1 - n.lid); u.uLid.value = n.lid; u.uLidY.value = this.lidY; u.uSun.value = sun; u.uSea.value = SEA + (this.calm ? 0 : Math.sin(this.t * .7) * .8);
-    u.uDrop.value.setRGB(...n.drop); u.uRain.value = n.rain; u.uWet.value = n.wet; u.uFog.value = n.fog; u.uWind.value = n.wind; u.uTime.value = this.t;
-    this.gfx.rain.instanceCount = n.rain * (this.high ? 2200 : 1000) | 0; this.gfx.splash.instanceCount = n.rain * (this.high ? 520 : 220) | 0;
-    this.nextBolt -= dt; if (this.weather === 'storm' && !this.calm && this.nextBolt < 0) { this.flash = 1; this.nextBolt = 5 + Math.random() * 8; }
-    this.flash = this.calm ? 0 : Math.max(0, this.flash - dt * 2.4); u.uFlash.value = this.flash * this.flash * .55;
+    this.sea = mixTo(this.sea, h?.water.high ? HIGH_SEA : SEA, 1 - Math.exp(-dt * .9));
+    u.uStars.value = T.stars * (1 - n.lid); u.uLid.value = n.lid; u.uLidY.value = LID_Y; u.uSun.value = sun; u.uSea.value = this.sea + (this.calm ? 0 : Math.sin(this.t * .7) * .8);
+    u.uDrop.value.setRGB(...n.drop); u.uRain.value = n.rain * thin; u.uWet.value = n.wet; u.uFog.value = n.fog * thin; u.uWind.value = n.wind; u.uTime.value = this.t;
+    this.gfx.rain.instanceCount = n.rain * thin * (this.high ? 2200 : 1000) | 0; this.gfx.splash.instanceCount = n.rain * thin * (this.high ? 520 : 220) | 0;
+    const flash = this.calm || since < 0 || since > 1.5 ? 0 : 1 - since / 1.5; u.uFlash.value = flash * flash * .55;
   }
 
-  /** Light is information (GDD §10.1): busy rooms glow, empty ones are low, vacant ones nearly dark. */
-  private power(dt: number): void {
+  /** Light is information (GDD §10.1): busy rooms glow, empty ones are low, those without power are dark. */
+  private power(dt: number, sel: Selection | null): void {
     const { t, calm } = this, p = this.gfx.u.uPower.value as Float32Array; p[SIGN + 4] = calm || Math.sin(t * 31) * Math.sin(t * 7.3) * Math.sin(t * 1.7) <= .42 ? 1 : .35;
     p[ARC] = calm ? .3 : Math.sin(t * .9) > .1 ? .45 + .55 * Math.abs(Math.sin(t * 47)) : 0; p[BEACON] = calm ? .5 : Math.max(0, Math.sin(t * 2.2)); p[ADVERT] = 1;
     const rooms = this.snapshot?.rooms; if (!rooms || this.snapshot?.rev !== this.structure?.rev) return;
-    this.roomSheet.begin(); const { cam, size } = this;
+    this.roomSheet.begin(); const { cam, size } = this, fade = sel?.type === 'line' || sel?.type === 'spine' ? .35 : 1; // choosing a line quiets everything else
     for (const r of this.rooms) {
-      const flags = rooms[r.i * ROOM_STRIDE], aim = flags & ROOM_VACANT ? .06 : rooms[r.i * ROOM_STRIDE + 1] > 0 ? 1 : .34;
+      const flags = rooms[r.i * ROOM_STRIDE], aim = flags & ROOM_DARK ? .015 : flags & ROOM_VACANT ? .07 : (rooms[r.i * ROOM_STRIDE + 1] > 0 || flags & ROOM_OPEN || this.structure!.modules[r.i].floor === 0 ? 1 : .34) * fade;
       const v = this.roomPower[r.i] = mixTo(this.roomPower[r.i], aim, 1 - Math.exp(-dt * 5));
       if (r.x + r.piece.uv[2] < cam.x || r.x > cam.x + size.w || r.y + DECK < cam.y || r.y > cam.y + size.h) continue;
-      this.roomSheet.put(r.x, r.y, r.piece.uv, 0, v); if (flags & ROOM_DIRTY) this.roomSheet.put(r.x + 8, r.y + 1, this.pieces.notice.uv);
+      this.roomSheet.put(r.x, r.y, r.piece.uv, 0, v);
+    }
+    const i = this.structure!.modules.findIndex((m) => m.kind === 'crown'), h = this.snapshot!.hud;
+    if (i >= 0) {
+      const m = this.structure!.modules[i], mast = this.pieces.laneOpen.uv, done = h.crown ? Math.floor(4 * h.crown.parts / h.crown.need) : 4, lift = h.sinceThrough >= 0 ? Math.min(1, h.sinceThrough * 2.5) * 34 : 0;
+      if (lift >= 1) this.roomSheet.put(bayX(m.x), feetY(m.floor + 1) - lift, [mast[0], mast[1], mast[2], Math.ceil(lift)]);
+      this.roomSheet.put(bayX(m.x) - 48, feetY(m.floor + 1) - 96 - lift, this.pieces.crown[Math.min(4, done)].uv, 0, 1);
     }
     this.roomSheet.end();
   }
@@ -233,25 +257,63 @@ export class TowerView {
   private boats(): { uv: Rect; x: number; y: number; w: number; left: boolean; moving: boolean; lampY: number }[] {
     const { t } = this, bob = (i: number) => Math.sin(t * 1.1 + i * 2) * 1.4, far = W + 400;
     return [
-      { uv: P.skiff, x: PIER.x0 + 560, y: 450 + bob(2), w: 64, left: false, moving: false, lampY: 19 },
-      { uv: P.barge, x: ((t * 17 + 900) % far) - 200, y: 462 + bob(0), w: 110, left: false, moving: true, lampY: 25 },
-      { uv: P.skiff, x: W + 100 - ((t * 26 + 560) % far), y: 488 + bob(1), w: 64, left: true, moving: true, lampY: 19 },
+      { uv: P.skiff, x: PIER.x0 + 400, y: 450 + bob(2) + this.sea - SEA, w: 64, left: false, moving: false, lampY: 19 },
+      { uv: P.barge, x: ((t * 17 + 900) % far) - 200, y: 462 + bob(0) + this.sea - SEA, w: 110, left: false, moving: true, lampY: 25 },
+      { uv: P.skiff, x: W + 100 - ((t * 26 + 560) % far), y: 488 + bob(1) + (this.sea - SEA) * .4, w: 64, left: true, moving: true, lampY: 19 },
     ];
   }
 
   private people(overlay: Overlay): void {
     const { t, cam, size, crowd, behind, inside, over, outside, marks } = this, box = { ...cam, ...size };
-    behind.begin(); over.begin(); inside.begin(); outside.begin(); marks.begin();
-    for (const c of crowd.cabs) behind.put(c.x, c.y - 40, P.carBack);
-    crowd.draw(inside, outside, over, this.now.rain, t, box);
-    for (const c of crowd.cabs) over.put(c.x, c.y - 40, P.carFront);
+    this.banner.begin(); behind.begin(); over.begin(); inside.begin(); outside.begin(); marks.begin();
+    this.wheels();
+    for (const c of crowd.cabs) this.cab(behind, P.carBack, c);
+    crowd.draw(inside, outside, over, this.now.rain, this.sea < SEA - 14, t, box);
+    for (const c of crowd.cabs) this.cab(over, P.carFront, c);
     const drone = this.drone(); marks.put(drone.x - 7, drone.y, P.drone);
+    this.signs(overlay.layer); this.sitin();
+    for (const r of overlay.reach) this.fill(r, P.mid);
     if (overlay.ghost) this.ghost(overlay.ghost);
     if (overlay.selection) this.mark(overlay.selection);
-    for (const s of [behind, over, inside, outside, marks]) s.end();
+    for (const s of [this.banner, behind, over, inside, outside, marks]) s.end();
+  }
+  /** Idle cabs wait past the ends of the track, out of sight in the winch head or the pit. */
+  private cab(sheet: Sheet, uv: Rect, c: { x: number; y: number; line: number }): void {
+    const s = this.structure!, top = feetY((s.spines.find((p) => p.id === s.lines[c.line]?.spine)?.top ?? 0) + 1) + 2, y = Math.round(c.y - CAB_H), a = Math.max(0, top - y), b = Math.min(CAB_H, GROUND + 6 - y);
+    if (b > a) sheet.put(c.x, y + a, [uv[0], uv[1] + a, uv[2], b - a]);
+  }
+  /** Turbine wheels turn with the tide, and stop when nothing is made. */
+  private wheels(): void {
+    const s = this.structure, h = this.snapshot?.hud; if (!s || !h) return; const pace = h.power.own > 0 ? (h.water.high ? 9 : 4) : 0;
+    s.modules.forEach((m) => { if (m.kind === 'turbine') this.behind.put(bayX(m.x) + 4, feetY(1) + 6, P['wheel' + (Math.floor(this.t * pace + m.x) & 3)]); });
+  }
+  private sitin(): void {
+    const at = this.snapshot?.hud.sitin, s = this.structure; if (!at || !s) return;
+    const spine = s.spines.find((p) => p.top >= at.floor), x = spine ? bayX(spine.bay) - 60 : W / 2; this.banner.put(x, feetY(at.floor) - 40, this.pieces.banner.uv);
+  }
+
+  private fill(r: Footprint, uv: Rect): void {
+    const x = bayX(r.x), y = feetY(r.high + 1);
+    for (let j = 0; j <= r.high - r.low; j++) for (let i = 0; i < r.width; i++) this.marks.put(x + i * BAY, y + j * DECK, uv);
+  }
+  /** Colour rooms and lines by the chosen layer, and put a sign on real trouble whatever the layer. */
+  private signs(layer: Layer): void {
+    const { structure: s, snapshot: snap } = this; if (!s || !snap || snap.rev !== s.rev) return; const R = snap.rooms, { cam, size } = this;
+    s.modules.forEach((m, i) => {
+      const x = bayX(m.x), y = feetY(m.floor + 1); if (m.kind === 'crown' || x > cam.x + size.w || x + m.width * BAY < cam.x || y > cam.y + size.h || y + DECK < cam.y) return;
+      const f = R[i * ROOM_STRIDE], level = R[i * ROOM_STRIDE + 2], mood = R[i * ROOM_STRIDE + 3], home = mood !== NO_MOOD, area = { low: m.floor, high: m.floor, x: m.x, width: m.width }, tint = (name: string | null) => { if (name) this.fill(area, P[name]); };
+      if (layer === 'power') tint(f & ROOM_DARK ? 'bad' : m.kind === 'turbine' || m.kind === 'battery' ? 'ok' : m.kind === 'tap' ? 'mid' : null);
+      else if (layer === 'spill') { if (home) tint(f & ROOM_HEAT ? 'bad' : f & ROOM_NOISE ? 'mid' : f & (ROOM_GLOW | ROOM_LEAK) ? 'cool' : null); else if (m.kind === 'bathhouse' && f & ROOM_HEAT) tint('ok'); }
+      else if (layer === 'trust') { if (home) tint(mood >= 70 ? 'ok' : mood >= 40 ? 'mid' : 'bad'); }
+      else if (layer === 'goods') tint(level < 45 ? 'bad' : level < 70 ? 'mid' : m.kind === 'fabricator' || m.kind === 'stall' ? 'ok' : null);
+      else if (layer === 'flow' && f & ROOM_CUT_OFF) tint('bad');
+      const sign = f & ROOM_CUT_OFF ? 'cut' : f & ROOM_DARK && (m.floor > 0 || !snap.hud.water.high) ? 'dark' : f & ROOM_LEAK && level < 45 ? 'leak' : null;
+      if (sign) this.marks.put(x + m.width * BAY / 2 - 6, y + 8, P[sign]);
+    });
+    if (layer === 'flow') s.lines.forEach((l, i) => { const p = s.spines.find((q) => q.id === l.spine), wait = snap.hud.lines[i]?.waitSec ?? 0; if (p) this.fill({ low: l.low, high: l.high, x: p.bay, width: 1 }, P[wait < 8 ? 'ok' : wait < 16 ? 'mid' : 'bad']); });
   }
   /** Moth on its rounds, above the roof. */
-  private drone(): { x: number; y: number } { const { t } = this; return { x: this.gfx.u.uMidX.value + Math.sin(t * .13) * 210, y: this.roofY - 62 + Math.sin(t * 1.1) * 10 }; }
+  private drone(): { x: number; y: number } { const { t } = this; return { x: this.midX + Math.sin(t * .13) * 210, y: this.roofY - 62 + Math.sin(t * 1.1) * 10 }; }
 
   private corners(x: number, y: number, w: number, h: number): void { const m = this.marks; m.put(x - 1, y - 1, P.markTL); m.put(x + w - 4, y - 1, P.markTR); m.put(x - 1, y + h - 4, P.markBL); m.put(x + w - 4, y + h - 4, P.markBR); }
   private mark(sel: Selection): void {
@@ -260,14 +322,12 @@ export class TowerView {
     this.marks.put(b[0] + 5, b[1] - 6 + (this.calm ? 0 : Math.sin(this.t * 5) > 0 ? 1 : 0), P.arrow);
     const path = this.snapshot?.route ?? [];
     for (let i = 1; i < path.length; i++) {
-      const at = ([tile, floor]: [number, number]) => [tileX(tile), feetY(floor) - 9], [x0, y0] = at(path[i - 1]), [x1, y1] = at(path[i]), n = Math.min(400, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 7));
+      const at = ([bay, floor]: [number, number]) => [bayX(bay), feetY(floor) - 9], [x0, y0] = at(path[i - 1]), [x1, y1] = at(path[i]), n = Math.min(400, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 7));
       for (let k = 1; k <= n; k++) this.marks.put(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n, P.dot, 0, this.calm || (k - Math.floor(this.t * 9)) % 4 ? .55 : 1);
     }
   }
   private ghost(g: Footprint & { ok: boolean }): void {
-    const x = tileX(g.x), w = g.width * TILE, y = feetY(g.high + 1), h = (g.high - g.low + 1) * DECK, uv = g.ok ? P.ok : P.bad;
-    for (let j = 0; j < h; j += DECK) for (let i = 0; i < w; i += 48) this.marks.put(x + i, y + j, [uv[0], uv[1], Math.min(48, w - i), DECK]);
-    this.corners(x, y, w, h);
+    this.fill(g, g.ok ? P.ok : P.bad); this.corners(bayX(g.x), feetY(g.high + 1), g.width * BAY, (g.high - g.low + 1) * DECK);
   }
 
   private light(): void {
@@ -279,7 +339,7 @@ export class TowerView {
     for (const { light: l, room } of this.roomLights) put(l, l.k * p[l.group] * (room < 0 ? 1 : this.roomPower[room]));
     const cabs = this.crowd.cabs;
     for (const c of cabs) { if (cabs.some((q) => q !== c && q.x === c.x && Math.abs(q.y - c.y) < 16 && cabs.indexOf(q) < cabs.indexOf(c))) continue; // cabs passing each other share one lamp
-      this.cabLight.clip = [c.x - 30, c.y - CAB_H, c.x + 51, c.y + 4]; put(this.cabLight, c.open ? 1.1 : .85, c.x + 10, c.y - 34); }
+      this.cabLight.clip = [c.x - 30, c.y - CAB_H, c.x + 51, c.y + 4]; put(this.cabLight, c.open ? .7 : .5, c.x + 10, c.y - 34); }
     for (const b of this.boats()) put(this.boatLight, 1, b.left ? b.x + 3 : b.x + b.w - 3, b.y + b.lampY);
     const d = this.drone(); put(this.droneLight, .8, d.x, d.y + 8);
     field.end(); this.stats.lights = field.n;

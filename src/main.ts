@@ -1,21 +1,25 @@
 import './ui/style.css';
-import { CONCOURSE_NAME, LIFT_NAMES, MODULE_NAMES, deck, glim } from './names';
-import { CATALOG } from './sim/catalog';
-import { LOT_WIDTH, STAIR_WIDTH, TICKS_PER_SECOND } from './sim/constants';
-import type { Action, Tuning } from './sim/sim';
-import type { ScenarioName } from './sim/scenarios';
-import type { FacilityKind, ShaftType } from './sim/types';
+import { MODULE_NAMES, MODULE_NOTES, glim, plural } from './names';
+import { listSlots } from './persist';
+import type { Action } from './sim/actions';
+import { FLOORS, HIGH_WATER_DAY, MARKET_DAY, TICKS_PER_SECOND, TURN_DAYS } from './sim/constants';
+import type { Tuning } from './sim/tuning';
+import type { ModuleKind } from './sim/types';
+import { Sound } from './sound';
 import { $, choice, el, press } from './ui/dom';
+import { drawSettings, drawTitle } from './ui/menu';
+import { drawAsks, drawCharter, drawInspector, drawLines, drawTally, type Desk } from './ui/panels';
+import { keepSettings, keyName, loadSettings } from './ui/settings';
+import { plan, planText, type Plan, type Point, type Tool } from './ui/tools';
 import { renderTuning, savedTuning } from './ui/tuningPanel';
-import { SHAFT_TILES, isClear, type Footprint } from './view/structure';
 import { TITLE } from './view/title';
-import { TowerView, type Spot, type Weather } from './view/view';
-import type { FromSim, Hud, InspectorView, Selection, Structure, ToSim } from './worker/protocol';
+import { LAYERS, TowerView, type Layer, type Spot } from './view/view';
+import type { FromSim, Hud, InspectorView, NewsView, Selection, Structure, ToSim } from './worker/protocol';
 
 /** The page: input, panels and the draw loop. The simulation lives in a worker;
  *  everything the player changes is sent there as an action. */
 
-document.title = $('title').textContent = TITLE;
+document.title = TITLE;
 const canvas = $<HTMLCanvasElement>('view');
 
 function fail(text: string, cause?: unknown): never {
@@ -32,6 +36,20 @@ try {
   fail('This browser could not start WebGL 2, which the game needs.', e);
 }
 
+// ---------- Settings and sound ----------
+const settings = loadSettings();
+const sound = new Sound();
+function applySettings(): void {
+  view.calm = settings.calm;
+  view.mild = settings.mild;
+  view.high = settings.high;
+  document.documentElement.style.setProperty('--text', String(settings.text));
+  document.body.classList.toggle('calm', settings.calm);
+  sound.setLevels(settings.volume / 100, settings.music / 100);
+}
+applySettings();
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => sound.wake(), { capture: true });
+
 // ---------- The simulation worker ----------
 const worker = new Worker(new URL('./worker/simWorker.ts', import.meta.url), { type: 'module' });
 const send = (msg: ToSim): void => worker.postMessage(msg);
@@ -40,183 +58,150 @@ worker.onerror = () => { if (!structure) fail('The simulation could not start in
 let structure: Structure | null = null;
 let hud: Hud | null = null;
 let selection: Selection | null = null;
+let inspected: InspectorView | null = null;
+let charterOpen = false;
+let playing = false; // false on the title page
 let nextRequest = 0;
-let fresh = false; // frame the whole tower when the next one arrives
-const refusals = new Map<number, string>(); // what to say if the simulation refuses
 
 worker.onmessage = ({ data }: MessageEvent<FromSim>) => {
   switch (data.type) {
-    case 'structure': {
+    case 'structure':
       structure = data.structure;
       view.setStructure(structure);
-      if (fresh) { fresh = false; view.home(); }
-      refreshBuild();
+      if ((selection?.type === 'line' && !structure.lines.some((l) => l.id === selection!.id)) || (selection?.type === 'spine' && !structure.spines.some((p) => p.id === selection!.id))) select(null);
       if (!$('tuning').hidden) openTuning(structure.tuning);
       break;
-    }
     case 'snapshot':
-      hud = data.snapshot.hud;
+      heed(data.snapshot.hud);
       view.setSnapshot(data.snapshot, performance.now());
       $('load').hidden = true;
       break;
     case 'inspect':
-      if (selection) renderInspector(data.view);
+      if (!selection || selection.type === 'line' || selection.type === 'spine') break;
+      inspected = data.view;
       if (!data.view) select(null);
+      drawPanel();
       break;
-    case 'result': {
-      const why = refusals.get(data.requestId);
-      refusals.delete(data.requestId);
-      if (!data.ok && why) note(why);
+    case 'result':
+      if (data.refused) { note(data.refused, true); sound.refuse(); }
+      else sound.build();
       break;
-    }
-    case 'note':
-      note(data.text);
+    case 'tally':
+      if (!playing) break;
+      showTally(data.tally);
+      break;
+    case 'news':
+      if (playing) for (const item of data.items) tell(item);
+      break;
+    case 'loaded':
+      if (data.ok) view.home();
+      else { note('That tower could not be opened.', true); openTitle(); }
+      break;
+    case 'saved':
+      note(data.ok ? 'Saved' : 'This browser would not save the tower.', !data.ok);
       break;
   }
 };
+const act = (action: Action): void => send({ type: 'action', requestId: ++nextRequest, action });
 
-function act(action: Action, refusal = 'That is not possible right now.'): void {
-  const requestId = ++nextRequest;
-  refusals.set(requestId, refusal);
-  send({ type: 'action', requestId, action });
+/** Things the page reacts to as they change, beyond drawing them. */
+function heed(h: Hud): void {
+  if (playing && hud && h.stage === 'through' && hud.stage !== 'through' && h.sinceThrough >= 0) {
+    const crown = structure?.modules.find((m) => m.kind === 'crown');
+    if (crown) view.showSelection({ type: 'module', id: crown.id });
+    view.goTo(FLOORS - 1);
+    setTool(null); select(null); setSpeed(1); sound.through();
+    $('big').textContent = 'Oh. It’s blue.';
+    $('big').hidden = false;
+    setTimeout(() => { $('big').hidden = true; }, 9000);
+  }
+  hud = h;
 }
 
 let noteTimer = 0;
-function note(text: string): void {
+function note(text: string, bad = false): void {
   $('note').textContent = text;
+  $('note').className = bad ? '' : 'plain';
   clearTimeout(noteTimer);
-  noteTimer = window.setTimeout(() => { $('note').textContent = ''; }, 4000);
+  noteTimer = window.setTimeout(() => { $('note').textContent = ''; }, 4500);
+}
+function tell(n: NewsView): void {
+  const go = n.to && el('button', { type: 'button', className: 'link', textContent: 'Show me', onclick: () => select(n.to, true) });
+  const item = el('li', { className: n.tone }, el('b', { textContent: n.who }), n.text, go);
+  const list = $('news');
+  list.append(item);
+  while (list.childElementCount > 4) list.firstElementChild!.remove();
+  setTimeout(() => item.remove(), 16_000);
+  if (n.tone === 'good') sound.good(); else if (n.tone === 'bad') sound.bad();
 }
 
 // ---------- Build tools ----------
-type Tool = FacilityKind | ShaftType | 'ramp' | 'remove';
-interface ToolInfo { name: string; cost: (t: Tuning) => number; hint: string }
-const LIFT_TYPES: ShaftType[] = ['standard', 'service', 'express'];
-const isLift = (t: Tool): t is ShaftType => (LIFT_TYPES as Tool[]).includes(t);
-const TOOLS = new Map<Tool, ToolInfo>();
-for (const def of Object.values(CATALOG)) {
-  if (def.buildable) TOOLS.set(def.kind, { name: MODULE_NAMES[def.kind], cost: (t) => t.facilities[def.kind].cost, hint: 'Click an empty stretch of deck to place it.' });
-}
-TOOLS.set('standard', { name: LIFT_NAMES.standard, cost: (t) => t.shaftCost, hint: 'Click where the lift should stand. It serves every deck between two halls.' });
-TOOLS.set('service', { name: LIFT_NAMES.service, cost: (t) => t.shaftCostService, hint: 'Click where the crew lift should stand. Only crew and wash house staff ride it.' });
-TOOLS.set('express', { name: LIFT_NAMES.express, cost: (t) => t.shaftCostExpress, hint: 'Click where the through lift should stand. It stops only at the pier hall and concourses.' });
-TOOLS.set('lobby', { name: CONCOURSE_NAME, cost: (t) => t.skyLobbyCost, hint: '' });
-TOOLS.set('ramp', { name: 'Ramp', cost: (t) => t.stairCost, hint: 'Click the lower of the two decks the ramp should join.' });
-TOOLS.set('remove', { name: 'Remove', cost: () => 0, hint: 'Click a room or ramp to remove it. Lifts are removed from their own panel.' });
+const GROUPS: [string, Tool[]][] = [
+  ['Frame', ['spine', 'deck', 'line', 'ramp']], ['Homes', ['loft', 'workshop']], ['Work', ['stall', 'fabricator']], ['Venues', ['noodle', 'bathhouse', 'concourse']], ['Power', ['tap', 'turbine', 'battery']], ['Change', ['remove']],
+];
+const INFO: Partial<Record<Tool, { name: string; hint: string; cost?: (t: Tuning) => number }>> = {
+  spine: { name: 'Spine', hint: 'Click above a spine to extend it, or on deck 1 to start another. Decks and lift lines hang on spines.', cost: (t) => t.spineCost },
+  deck: { name: 'Deck', hint: 'Drag along a deck. It spreads 6 bays from a spine.', cost: (t) => t.plateCost },
+  line: { name: 'Lift line', hint: 'Drag along a spine, from one end of the line to the other. Click for the whole spine.', cost: (t) => t.lineCost + t.cabCost },
+  ramp: { name: 'Ramp', hint: 'Click the lower of the two decks it joins. Slow, but it needs no charge.', cost: (t) => t.rampCost },
+  remove: { name: 'Remove', hint: 'Click a room or ramp, or drag along empty deck. Lines are removed from their own panel.' },
+};
+const nameOf = (t: Tool): string => INFO[t]?.name ?? MODULE_NAMES[t as ModuleKind];
+const costOf = (t: Tool, n: Tuning): number => (INFO[t] ? INFO[t]!.cost?.(n) ?? 0 : n.modules[t as ModuleKind].cost);
 
 let tool: Tool | null = null;
 const toolButtons = new Map<Tool, { button: HTMLButtonElement; price: HTMLElement }>();
-for (const [id, info] of TOOLS) {
-  const price = el('small');
-  const button = el('button', { type: 'button', onclick: () => setTool(tool === id ? null : id) }, info.name, price);
-  toolButtons.set(id, { button, price });
-  $('build').append(button);
+for (const [title, tools] of GROUPS) {
+  $('build').append(el('h2', { textContent: title }));
+  for (const id of tools) {
+    const price = el('small'), button = el('button', { type: 'button', title: INFO[id]?.hint ?? MODULE_NOTES[id as ModuleKind], onclick: () => setTool(tool === id ? null : id) }, nameOf(id), price);
+    toolButtons.set(id, { button, price });
+    $('build').append(button);
+  }
 }
+const undoButton = el('button', { type: 'button', textContent: 'Undo', onclick: () => act({ type: 'undo' }) });
 const buildHint = el('p');
-$('build').append(buildHint);
+$('build').append(undoButton, buildHint);
 
 function setTool(next: Tool | null): void {
   tool = next;
   for (const [id, { button }] of toolButtons) press(button, id === tool);
   canvas.classList.toggle('building', tool !== null);
-  const every = structure?.tuning.skyLobbyInterval ?? 0;
-  buildHint.textContent = tool === null ? '' : tool === 'lobby' ? `Click an empty deck ${every + 1}, ${every * 2 + 1} or another step of ${every}. It needs the whole deck.` : TOOLS.get(tool)!.hint;
+  buildHint.textContent = tool === null ? '' : INFO[tool]?.hint ?? MODULE_NOTES[tool as ModuleKind];
+  if (tool) buildHint.scrollIntoView({ block: 'nearest' });
+  showTip(null);
 }
-
-const locked = (t: Tool): boolean => hud !== null && t in CATALOG && CATALOG[t as FacilityKind].minStar > hud.star;
-function refreshBuild(): void {
-  if (!structure || !hud) return;
+function refreshBuild(h: Hud, t: Tuning): void {
   for (const [id, { button, price }] of toolButtons) {
-    const cost = TOOLS.get(id)!.cost(structure.tuning), shut = locked(id);
-    button.disabled = shut || cost > hud.cash;
-    price.textContent = shut ? `${structure.tuning.star2Pop} people` : cost > 0 ? `${cost.toLocaleString('en-US')}` : '';
-    if (button.disabled && tool === id) setTool(null);
+    const cost = costOf(id, t), text = cost > 0 ? `${cost}${id === 'spine' || id === 'deck' ? ' each' : ''}` : '';
+    if (price.textContent !== text) price.textContent = text;
+    button.classList.toggle('dear', cost > h.cash);
   }
+  undoButton.disabled = !h.undo;
 }
 
-/** Which tiles and decks the current tool would cover at this spot. */
-function footprint(at: Spot): Footprint | null {
-  if (!structure || tool === null || tool === 'remove') return null;
-  const place = (width: number) => Math.max(0, Math.min(LOT_WIDTH - width, Math.round(at.tile - width / 2)));
-  if (isLift(tool)) {
-    const halls = [0, ...structure.facilities.filter((f) => f.kind === 'lobby' && f.floor > 0).map((f) => f.floor)].sort((a, b) => a - b);
-    const top = structure.floors - 1, reach = tool === 'service' ? structure.tuning.maxServiceSpan : structure.tuning.maxStandardSpan;
-    const low = tool === 'express' ? 0 : Math.max(...halls.filter((h) => h <= Math.max(0, at.floor)));
-    const high = tool === 'express' ? top : Math.min(top, low + reach, ...halls.filter((h) => h > low));
-    return { low, high, x: place(SHAFT_TILES), width: SHAFT_TILES, overDecks: true };
-  }
-  if (tool === 'ramp') return { low: at.floor, high: at.floor + 1, x: place(STAIR_WIDTH), width: STAIR_WIDTH, overDecks: true };
-  if (tool === 'lobby') return { low: at.floor, high: at.floor, x: 0, width: LOT_WIDTH, overDecks: false };
-  return { low: at.floor, high: at.floor, x: place(CATALOG[tool].width), width: CATALOG[tool].width, overDecks: false };
-}
-function allowed(p: Footprint): boolean {
-  if (!structure || !tool) return false;
-  if (isLift(tool) && structure.shafts.some((s) => Math.abs(s.x - p.x) < structure!.tuning.minShaftSpacing)) return false;
-  if (tool === 'lobby') return p.low > 0 && p.low % structure.tuning.skyLobbyInterval === 0 && !structure.facilities.some((f) => f.floor === p.low);
-  return isClear(structure, p);
-}
-
-function build(at: Spot): void {
-  if (!tool) return;
-  if (tool === 'remove') {
-    const hit = view.pick(at), target = hit?.type === 'agent' ? null : hit;
-    // People stand in front of rooms, so look past them.
-    const room = target ?? roomAt(at);
-    if (room?.type === 'facility') act({ type: 'demolishFacility', facilityId: room.id }, 'The pier hall stays. A sold home can go once you can pay to rehouse its owners.');
-    else if (room?.type === 'stair') act({ type: 'removeStair', stairId: room.id });
-    else if (room?.type === 'shaft') select(room);
-    return;
-  }
-  const p = footprint(at);
-  if (!p) return;
-  const why = 'Something is in the way there.';
-  if (isLift(tool)) act({ type: 'placeShaft', shaftType: tool, x: p.x, floor: Math.max(0, at.floor) }, `A lift needs a clear column, ${structure!.tuning.minShaftSpacing} tiles from the next lift.`);
-  else if (tool === 'ramp') act({ type: 'placeStair', floorLow: p.low, x: p.x }, why);
-  else act({ type: 'placeFacility', kind: tool, floor: p.low, x: p.x }, tool === 'lobby' ? `A concourse needs a whole empty deck, such as ${deck(structure!.tuning.skyLobbyInterval)}.` : p.low < 1 ? 'Modules start on deck 2, above the pier.' : why);
-}
-function roomAt(at: Spot): Selection | null {
-  const f = structure?.facilities.find((q) => q.floor === at.floor && at.tile >= q.x && at.tile < q.x + q.width && (q.kind !== 'lobby' || q.floor > 0));
-  if (f) return { type: 'facility', id: f.id };
-  const st = structure?.stairs.find((q) => (at.floor === q.floorLow || at.floor === q.floorLow + 1) && at.tile >= q.x && at.tile < q.x + STAIR_WIDTH);
-  return st ? { type: 'stair', id: st.id } : null;
-}
-
-// ---------- Inspector ----------
+// ---------- What is chosen, and the panel that shows it ----------
+const desk: Desk = { act, select, go: (floor) => view.goTo(floor), close: () => { charterOpen = false; select(null); } };
 function select(next: Selection | null, show = false): void {
   selection = next;
+  inspected = null;
+  if (next) { charterOpen = false; closeTuning(); }
   send({ type: 'select', selection });
-  if (!next) $('panel').hidden = true;
-  else {
-    $('tuning').hidden = true;
-    press(tuningButton, false);
-    if (show) view.showSelection(next);
-  }
+  if (next && show) view.showSelection(next);
+  drawPanel();
 }
-
-let inspected = '';
-function renderInspector(v: InspectorView | null): void {
+function drawPanel(): void {
   const panel = $('panel');
-  panel.hidden = v === null;
-  if (!v) return;
-  const same = JSON.stringify(v);
-  if (same === inspected && panel.childElementCount > 0) return;
-  inspected = same;
-  // Rebuilding would drop keyboard focus, so hand it back to the same button.
-  const focused = document.activeElement instanceof HTMLElement && panel.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
-  const button = (key: string, label: string, className: string, onclick: () => void, disabled = false) => {
-    const b = el('button', { type: 'button', textContent: label, className, onclick, disabled });
-    b.dataset.key = key;
-    return b;
-  };
-  panel.replaceChildren(
-    el('div', { className: 'head' }, el('h2', { textContent: v.title }), button('close', 'Close', '', () => select(null))),
-    el('dl', {}, ...v.rows.flatMap(([k, val]) => [el('dt', { textContent: k }), el('dd', { textContent: val })])),
-    el('div', { className: 'acts' },
-      ...v.links.map((l, i) => button(`link${i}`, l.label, 'link', () => select(l.to, true))),
-      ...v.buttons.map((b, i) => button(`act${i}`, b.label, '', () => act(b.action), b.disabled)),
-    ),
-  );
-  if (focused) panel.querySelector<HTMLElement>(`[data-key="${focused}"]`)?.focus();
+  if (charterOpen && hud && structure) { panel.hidden = false; drawCharter(panel, hud, structure, desk); return; }
+  if (selection && (selection.type === 'line' || selection.type === 'spine') && hud && structure) { panel.hidden = false; drawLines(panel, structure, hud, selection, desk); return; }
+  panel.hidden = !inspected;
+  if (inspected) drawInspector(panel, inspected, desk);
+}
+function openCharter(on = !charterOpen): void {
+  if (on) select(null);
+  charterOpen = on;
+  closeTuning();
+  drawPanel();
 }
 
 // ---------- Bottom bar ----------
@@ -228,8 +213,8 @@ function setPaused(on: boolean): void {
   press(pauseButton, on);
   send({ type: 'pause', paused });
 }
-const SPEEDS = [0.5, 1, 2, 4, 8, 32];
-const speeds = choice('Speed', SPEEDS.map((s) => [s, `${s}×`]), speed, setSpeed);
+const SPEEDS = [0.5, 1, 3, 8];
+const speeds = choice('Speed', SPEEDS.map((s) => [s, s === 0.5 ? '½×' : `${s}×`] as const), speed, setSpeed);
 speeds.node.querySelector('legend')!.after(pauseButton);
 function setSpeed(s: number): void {
   speed = s;
@@ -239,83 +224,137 @@ function setSpeed(s: number): void {
 }
 press(pauseButton, false);
 
-const weather = choice<Weather>('Weather', [['smog', 'Smog'], ['rain', 'Rain'], ['storm', 'Acid storm'], ['sun', 'Sun breaks through']], 'rain', (w) => { view.weather = w; });
-function toggle(label: string, on: boolean, set: (on: boolean) => void): HTMLButtonElement {
-  const b = el('button', { type: 'button', textContent: label });
-  const apply = (v: boolean) => { press(b, v); set(v); };
-  b.onclick = () => apply(b.getAttribute('aria-pressed') !== 'true');
-  apply(on);
-  return b;
-}
-const looks = el('fieldset', {}, el('legend', {}, 'View'),
-  el('button', { type: 'button', textContent: 'Zoom out', onclick: () => view.zoom(-1) }),
-  el('button', { type: 'button', textContent: 'Zoom in', onclick: () => view.zoom(1) }),
-  el('button', { type: 'button', textContent: 'Whole tower', onclick: () => view.home() }),
-  toggle('Fewer flashes', matchMedia('(prefers-reduced-motion: reduce)').matches, (v) => { view.calm = v; }),
-  toggle('High detail', true, (v) => { view.high = v; }),
-);
-
-const newGame = (scenario: ScenarioName) => () => {
-  select(null);
-  setPaused(false);
-  send({ type: 'new', scenario, tuning: savedTuning() });
-  fresh = true;
-  note(scenario === 'pier' ? 'A new tower on Pier Nine' : 'The test tower: 1,080 people');
+const LAYER_NAMES: Record<Layer, string> = { none: 'Plain', flow: 'Flow', power: 'Power', spill: 'Spill', trust: 'Trust', goods: 'Goods' };
+const LAYER_NOTES: Record<Layer, string> = {
+  none: '', flow: 'Lines by average wait: teal under 8 seconds, amber under 16, red over. Red rooms can’t be reached.', power: 'Teal makes or stores charge, amber buys it, red is dark.',
+  spill: 'Homes bothered by heat (red), noise (amber), or glare and leaks (blue).', trust: 'Homes by patience: teal is calm, amber is tired, red is close to leaving.', goods: 'Teal makes Parts or mends. Amber is worn, red is worn enough to leak.',
 };
-const tuningButton = el('button', { type: 'button', textContent: 'Tuning', onclick: () => ($('tuning').hidden && structure ? openTuning(structure.tuning) : closeTuning()) });
+let layer: Layer = 'none';
+const layers = choice('Show', LAYERS.map((l) => [l, LAYER_NAMES[l]] as const), layer, setLayer);
+function setLayer(l: Layer): void { layer = l; layers.set(l); if (LAYER_NOTES[l]) note(LAYER_NOTES[l]); }
+
+const looks = el('fieldset', {}, el('legend', {}, 'View'),
+  el('button', { type: 'button', textContent: '−', ariaLabel: 'Zoom out', onclick: () => view.zoom(-1) }),
+  el('button', { type: 'button', textContent: '+', ariaLabel: 'Zoom in', onclick: () => view.zoom(1) }),
+  el('button', { type: 'button', textContent: 'Pier', onclick: () => view.home() }),
+);
 const tower = el('fieldset', {}, el('legend', {}, 'Tower'),
-  el('button', { type: 'button', textContent: 'Save', onclick: () => send({ type: 'save', slot: 'manual' }) }),
-  el('button', { type: 'button', textContent: 'Load', onclick: () => { select(null); fresh = true; send({ type: 'load', slots: ['manual', 'autosave', 'exit'] }); } }),
-  el('button', { type: 'button', textContent: 'New', onclick: newGame('pier') }),
-  el('button', { type: 'button', textContent: 'Test 1,080 people', onclick: newGame('stress') }),
-  tuningButton,
+  el('button', { type: 'button', textContent: 'Save', onclick: () => send({ type: 'save' }) }),
+  el('button', { type: 'button', textContent: 'Settings', onclick: () => openSettings(() => closeMenu()) }),
+  el('button', { type: 'button', textContent: 'Menu', onclick: () => { send({ type: 'save' }); void openTitle(true); } }),
 );
 const hide = el('button', { type: 'button', className: 'keep', textContent: 'Hide panels', onclick: () => { hide.textContent = document.body.classList.toggle('bare') ? 'Show panels' : 'Hide panels'; } });
 const meter = el('p', { id: 'speed' });
-$('dock').append(speeds.node, weather.node, looks, tower, hide, meter);
+$('dock').append(speeds.node, layers.node, looks, tower, hide, meter);
 
+// ---------- Title, settings, Tally ----------
+let heldBefore = false; // was the game paused before a page covered it?
+function cover(): void {
+  if ($('cover').hidden) heldBefore = paused;
+  $('cover').hidden = false;
+  if (playing) setPaused(true);
+}
+function closeMenu(): void {
+  $('cover').hidden = true;
+  document.body.classList.remove('title');
+  view.resize();
+  setPaused(heldBefore);
+  canvas.focus();
+}
+function start(msg: ToSim): void {
+  playing = true;
+  heldBefore = false;
+  hud = null;
+  select(null); setTool(null); setLayer('none'); charterOpen = false;
+  $('news').replaceChildren();
+  $('tally').hidden = true;
+  send(msg);
+  setSpeed(1);
+  closeMenu();
+  view.home();
+}
+async function openTitle(back = false): Promise<void> {
+  cover();
+  const slots = await listSlots().catch(() => [null, null, null]);
+  drawTitle($('menu'), slots, {
+    begin: (slot, intensity) => start({ type: 'new', scenario: 'pier', seed: Math.floor(Math.random() * 2 ** 31), intensity, slot, tuning: savedTuning() }),
+    resume: (slot) => start({ type: 'load', slot }),
+    settings: () => openSettings(() => void openTitle(back)),
+    back: back ? closeMenu : null,
+  });
+}
+function openSettings(done: () => void): void {
+  cover();
+  const changed = () => { applySettings(); keepSettings(settings); };
+  drawSettings($('menu'), settings, changed, () => { if (!playing || !structure) return; closeMenu(); openTuning(structure.tuning); }, done);
+}
 function openTuning(t: Tuning): void {
-  $('panel').hidden = true;
+  charterOpen = false;
   if (selection) select(null);
   $('tuning').hidden = false;
-  press(tuningButton, true);
-  renderTuning($('tuning'), t, (patch) => { act({ type: 'setTuning', patch }); note('Applied to this tower'); }, closeTuning);
+  renderTuning($('tuning'), t, (patch) => { act({ type: 'tune', patch }); note('Applied to this tower'); }, closeTuning);
 }
-function closeTuning(): void {
-  $('tuning').hidden = true;
-  press(tuningButton, false);
+function closeTuning(): void { $('tuning').hidden = true; }
+
+let heldForTally = false;
+function showTally(t: Parameters<typeof drawTally>[1]): void {
+  sound.dawn();
+  drawTally($('tally'), t, settings.tally, (on) => { settings.tally = on; keepSettings(settings); }, closeTally);
+  $('tally').hidden = false;
+  if (settings.tally && !paused) { heldForTally = true; setPaused(true); }
+  if (settings.tally) $('tally').querySelector('button')?.focus();
+}
+function closeTally(): void {
+  $('tally').hidden = true;
+  if (heldForTally) { heldForTally = false; setPaused(false); }
+  canvas.focus();
 }
 
 // ---------- Mouse and keyboard ----------
-let drag: { x: number; y: number; far: number } | null = null;
+let drag: { x: number; y: number; far: number; from: Spot | null } | null = null;
 let hover: Spot | null = null;
+const DRAWN: Tool[] = ['deck', 'line', 'remove']; // tools that are dragged rather than clicked
+const planAt = (at: Point): Plan | null => (tool && structure && hud ? plan(structure, hud.cash, tool, drag?.from ?? at, at) : null);
+function showTip(at: { x: number; y: number } | null): void {
+  const tip = $('tip'), p = at && hover ? planAt(hover) : null;
+  tip.hidden = !p;
+  if (!p || !at) return;
+  tip.textContent = planText(p);
+  tip.className = p.refusal ? 'bad' : '';
+  tip.style.transform = `translate(${Math.min(innerWidth - tip.offsetWidth - 8, at.x + 18)}px, ${Math.min(innerHeight - tip.offsetHeight - 8, at.y + 20)}px)`;
+}
 canvas.onpointerdown = (e) => {
-  drag = { x: e.clientX, y: e.clientY, far: 0 };
+  if (e.button > 1) return;
+  const from = tool && DRAWN.includes(tool) && e.button === 0 ? view.spot(e.clientX, e.clientY) : null;
+  drag = { x: e.clientX, y: e.clientY, far: 0, from };
   canvas.setPointerCapture(e.pointerId);
 };
 canvas.onpointermove = (e) => {
   hover = view.spot(e.clientX, e.clientY);
-  if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  drag.far += Math.hypot(dx, dy);
-  drag.x = e.clientX;
-  drag.y = e.clientY;
-  if (drag.far > 5) {
-    canvas.classList.add('dragging');
-    view.pan(-dx, -dy);
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.far += Math.hypot(dx, dy);
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    if (drag.far > 5 && !drag.from) {
+      canvas.classList.add('dragging');
+      view.pan(-dx, -dy);
+    }
   }
+  showTip(e.pointerType === 'touch' ? null : { x: e.clientX, y: e.clientY });
 };
 canvas.onpointerup = (e) => {
-  const click = drag !== null && drag.far <= 5;
+  const at = view.spot(e.clientX, e.clientY), p = drag && (drag.from || drag.far <= 5) && e.button === 0 ? planAt(at) : null, click = drag !== null && drag.far <= 5 && e.button === 0;
   endDrag();
-  if (!click || e.button !== 0) return;
-  const at = view.spot(e.clientX, e.clientY);
-  if (tool) build(at);
-  else select(view.pick(at));
+  if (tool) {
+    if (p && !p.refusal) act(p.action);
+    else if (p?.refusal) { note(p.refusal, true); sound.refuse(); }
+  } else if (click) select(view.pick(at));
 };
 const endDrag = () => { drag = null; canvas.classList.remove('dragging'); };
 canvas.onpointercancel = endDrag;
-canvas.onpointerleave = () => { hover = null; };
+canvas.onpointerleave = () => { hover = null; showTip(null); };
+canvas.oncontextmenu = (e) => { e.preventDefault(); setTool(null); };
 
 let wheel = 0;
 canvas.addEventListener('wheel', (e) => {
@@ -325,41 +364,87 @@ canvas.addEventListener('wheel', (e) => {
   view.zoom(wheel < 0 ? 1 : -1, e.clientX, e.clientY);
   wheel = 0;
 }, { passive: false });
+$('strip').onclick = (e) => {
+  const r = $('strip').getBoundingClientRect();
+  if (e.detail > 0) view.goTo(((r.bottom - e.clientY) / r.height - 0.06) / 0.85 * FLOORS);
+  else view.goTo(FLOORS - 1); // pressed from the keyboard: look at the Lid
+};
 
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, -60], ArrowDown: [0, 60] };
 document.addEventListener('keydown', (e) => {
   const target = e.target as HTMLElement;
+  if (!$('cover').hidden) { if (e.key === 'Escape' && playing) closeMenu(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || target.closest('input')) return;
-  const onButton = target.closest('button') !== null;
-  if (ARROWS[e.key]) { e.preventDefault(); view.pan(...ARROWS[e.key]); }
-  else if (e.key === ' ' && !onButton) { e.preventDefault(); setPaused(!paused); }
-  else if (e.key === 'Escape') { if (tool) setTool(null); else if (selection) select(null); }
-  else if (e.key === '+' || e.key === '=') view.zoom(1);
-  else if (e.key === '-') view.zoom(-1);
-  else if (e.key === 'x') setTool(tool === 'remove' ? null : 'remove');
-  else if (['1', '2', '3', '4'].includes(e.key)) setSpeed([1, 2, 4, 8][Number(e.key) - 1]);
+  const onButton = target.closest('button') !== null, key = e.key.length === 1 ? e.key.toLowerCase() : e.key, k = settings.keys;
+  if (ARROWS[key]) { e.preventDefault(); view.pan(...ARROWS[key]); }
+  else if (key === 'Escape') { if (!$('tally').hidden) closeTally(); else if (tool) setTool(null); else desk.close(); }
+  else if (onButton && (key === ' ' || key === 'Enter' || key === 'Tab')) return; // buttons and Tab keep their usual meaning
+  else if (key === k.pause) { e.preventDefault(); setPaused(!paused); }
+  else if (key === k.layers) { e.preventDefault(); setLayer(LAYERS[(LAYERS.indexOf(layer) + (e.shiftKey ? LAYERS.length - 1 : 1)) % LAYERS.length]); }
+  else if (key === k.build) $('build').querySelector('button')?.focus();
+  else if (key === k.lines) setTool(tool === 'line' ? null : 'line');
+  else if (key === k.remove) setTool(tool === 'remove' ? null : 'remove');
+  else if (key === k.undo) act({ type: 'undo' });
+  else if (key === k.charter) openCharter();
+  else if (key === '+' || key === '=') view.zoom(1);
+  else if (key === '-') view.zoom(-1);
+  else if (['1', '2', '3', '4'].includes(key)) setSpeed(SPEEDS[Number(key) - 1]);
 });
 
-document.addEventListener('visibilitychange', () => send({ type: 'hidden', hidden: document.hidden }));
-addEventListener('pagehide', () => send({ type: 'save', slot: 'exit' }));
+document.addEventListener('visibilitychange', () => { send({ type: 'hidden', hidden: document.hidden }); sound.sleep(document.hidden); });
+addEventListener('pagehide', () => { if (playing) send({ type: 'save' }); });
 
 // ---------- Top bar ----------
-const partOfDay = (h: number): string => (h < 5 || h >= 20.5 ? 'Night' : h < 8 ? 'Dawn' : h < 17 ? 'Day' : 'Dusk');
-function renderBar(h: Hud): void {
-  const hh = Math.floor(h.hour), mm = Math.floor((h.hour - hh) * 60);
-  $('clock').textContent = `${partOfDay(h.hour)}, day ${h.day + 1}, ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}${h.workday ? '' : ', rest day'}`;
-  $('funds').textContent = glim(h.cash);
-  $('people').textContent = `${h.pop} belong here, ${h.inTower} in the tower`;
-  $('lifts').textContent = `${h.queuing} waiting for lifts, average wait ${h.avgWaitSec.toFixed(1)} seconds`;
+const dials = ['Power', 'Flow', 'Trust'].map((name) => {
+  const now = el('span'), bar = el('i'), button = el('button', { type: 'button', onclick: () => openCharter() }, el('b', { textContent: name }), now, bar);
+  $('dials').append(button);
+  return { button, now, bar };
+});
+const strip = { sea: el('i', { className: 'sea' }), lid: el('i', { className: 'lid' }), built: el('i', { className: 'built' }), seen: el('i', { className: 'seen' }) };
+$('strip').append(strip.sea, strip.lid, strip.built, strip.seen);
+
+const WEATHER = { haze: 'haze', smog: 'thick smog', drips: 'drips' };
+const text = (id: string, value: string): void => { if ($(id).textContent !== value) $(id).textContent = value; };
+function renderBar(h: Hud, s: Structure): void {
+  const hh = Math.floor(h.hour), mm = Math.floor((h.hour - hh) * 6) * 10, goals = [s.tuning.ownShare, s.tuning.flowShare, s.tuning.trustNeeded / 100];
+  text('clock', `Day ${h.day + 1}, ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}${h.turnDay === MARKET_DAY ? ', market day' : h.turnDay === HIGH_WATER_DAY ? ', high water' : ''}`);
+  text('sky', h.stage === 'through' ? 'Daylight through the Lid' : `${WEATHER[h.weather][0].toUpperCase()}${WEATHER[h.weather].slice(1)}, then ${WEATHER[h.forecast[1].weather]}. ${h.water.days === 0 ? 'Water is up' : `High water in ${plural(h.water.days, 'day')}`}`);
+  $('sky').title = h.forecast.map((f) => `Day ${f.day + 1}: ${WEATHER[f.weather]}${f.turn === TURN_DAYS - 1 ? ', high water' : f.turn === MARKET_DAY ? ', market' : ''}`).join('\n');
+  text('charge', h.power.short > 1 ? `${Math.round(h.power.short)} charge short` : `${Math.round(h.power.demand)} charge a day${h.power.capacity > 0 ? `, ${Math.round(h.power.stored)} stored` : ''}`);
+  $('charge').className = h.power.short > 1 ? 'short' : '';
+  text('people', `${plural(h.people, 'person', 'people')}, ${h.waiting} waiting`);
+  text('funds', glim(h.cash));
+  $('funds').className = h.cash < 100 ? 'low' : '';
+  h.tests.forEach((t, i) => {
+    const d = dials[i], met = t.passed || t.share >= goals[i];
+    d.now.textContent = t.passed ? 'Passed' : `${Math.round(t.share * 100)}${i < 2 ? '%' : ''}`;
+    d.button.className = met ? 'met' : '';
+    d.button.title = t.goal;
+    d.bar.style.setProperty('--at', String(Math.min(1, t.share)));
+    d.bar.style.setProperty('--goal', String(goals[i]));
+  });
+  const at = (f: number): number => 6 + (Math.max(0, Math.min(FLOORS, f)) / FLOORS) * 85, top = Math.max(0, ...s.spines.map((p) => p.top)) + 1, [low, high] = view.visible;
+  strip.built.style.height = `${at(top) - 6}%`;
+  strip.seen.style.bottom = `${at(low)}%`;
+  strip.seen.style.height = `${Math.max(3, at(high) - at(low))}%`;
+  strip.lid.classList.toggle('open', h.stage === 'through');
 }
-setInterval(() => { if (hud) { renderBar(hud); refreshBuild(); } }, 200);
+setInterval(() => {
+  if (!hud || !structure || !playing) return;
+  renderBar(hud, structure);
+  refreshBuild(hud, structure.tuning);
+  drawAsks($('asks'), hud, structure, desk);
+  if (charterOpen || selection?.type === 'line' || selection?.type === 'spine') drawPanel();
+  sound.listen({ queue: Math.min(1, hud.waitSec / 20), dark: hud.power.short > 1, through: hud.stage === 'through', rain: hud.stage !== 'through' && hud.weather === 'drips' ? 1 : 0 });
+}, 200);
 
 // ---------- Draw loop ----------
 new ResizeObserver(() => view.resize()).observe(canvas);
 let last = 0, frames = 0, since = 0;
 function draw(ms: number, dt: number): void {
-  const p = hover && !drag?.far ? footprint(hover) : null;
-  view.frame(ms, dt, paused ? 0 : speed, { selection, ghost: p && { ...p, ok: allowed(p) } });
+  const p = hover && tool && !canvas.classList.contains('dragging') ? planAt(hover) : null;
+  view.frame(ms, dt, paused ? 0 : speed, { selection, ghost: p && { ...p.print, ok: !p.refusal }, reach: p?.reach ?? [], layer });
+  for (const line of view.crowd.arrivals) if (playing && speed <= 3) sound.chime(line);
 }
 function loop(ms: number): void {
   requestAnimationFrame(loop);
@@ -375,7 +460,9 @@ function loop(ms: number): void {
   }
 }
 // #still stops the loop so a test can draw exactly the frames it wants.
-if (location.hash === '#still') Object.assign(window, { game: { view, draw, send, select, tickMs: 1000 / TICKS_PER_SECOND } });
+if (location.hash === '#still') Object.assign(window, { game: { view, draw, send, act, select, start, setLayer, setTool, get hud() { return hud; }, get structure() { return structure; }, tickMs: 1000 / TICKS_PER_SECOND } });
 else requestAnimationFrame(loop);
 
-send({ type: 'new', scenario: 'pier', tuning: savedTuning() });
+send({ type: 'new', scenario: 'pier', seed: 9, intensity: 1, slot: '' });
+void openTitle();
+$('build').setAttribute('aria-keyshortcuts', keyName(settings.keys.build));

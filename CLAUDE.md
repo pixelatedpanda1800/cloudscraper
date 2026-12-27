@@ -4,7 +4,7 @@ An original cyberpunk tower management game for the browser. "Rise from the Sump
 
 **This is an original game, not a remake.** New modules, events and rules must come from this game's own world (GDD §16, originality rules). Do not add content because an older tower game had it.
 
-**Read first:** `docs/project-plan.md` (current status and decisions), then `docs/game-design-document.md` (the approved spec; §17 maps today's code to the new design). `docs/archive/` and `docs/simtower-research-brief.md` are history, not guidance. GitHub: `pixelatedpanda1800/cloudscraper`.
+**Read first:** `docs/project-plan.md` (current status and decisions), then `docs/game-design-document.md` (the approved spec; §17 mapped the old prototype to it and is now done for the Sump). `docs/archive/` and `docs/simtower-research-brief.md` are history, not guidance. GitHub: `pixelatedpanda1800/cloudscraper`.
 
 **This repository is public.** Keep personal details out of files and commit messages: real names, email addresses, computer names, home folder paths, and links to private Claude pages or sessions. Commit as `pixelatedpanda1800` with its GitHub no-reply address.
 
@@ -21,13 +21,13 @@ See **`docs/project-plan.md`** — it is updated with every commit and always re
 
 ## Layout
 
-- `src/sim/` — engine: `sim.ts` (tick/run/runWithLog, public API), `agents.ts` (schedules, movement, stress, route planning), `elevator.ts` (SCAN control, multi-car shafts, boarding), `actions.ts`, `tower.ts` (scenario builder), `catalog.ts` (per-facility structural data + default numbers), `tuning.ts` (runtime gameplay tunables — schema, defaults, validation), `economy.ts` (clock-driven income events), `hash.ts` (FNV state hash for replay checks), `clock.ts`, `rng.ts`, `constants.ts`, `types.ts`
-- `src/sim/scenarios.ts` — starting towers (Pier Nine with about 200 people, and a 1,080-person test tower) and the walking and lift pace the view uses
-- `src/worker/` — `simHost.ts` owns the simulation, real-time pacing, action log and saves (no browser calls, so tests drive it directly); `simWorker.ts` is its worker shell; `snapshot.ts` and `inspect.ts` turn state into read-only data for the page; `protocol.ts` lists every message
-- `src/view/` — the three.js picture: `gfx.ts` (sprites, lights, weather, glow), `city.ts` (skyline, neighbours, pier), `modules.ts` (one sheet with every buildable piece), `cast.ts` (people and props), `crowd.ts` (draws people and cabs from snapshots), `structure.ts` (pure shape rules), `view.ts` (camera, picking, layers), `layout.ts` (tiles to pixels). Open the page with `#still` to draw frames by hand in browser tests
-- `src/ui/`, `src/main.ts` — panels, input and the draw loop; `src/names.ts` — every name the player reads
+- `src/sim/` — engine: `sim.ts` (tick, run, runWithLog), `types.ts` (the whole state), `actions.ts` (everything a player can do; each returns null or a reason), `tower.ts` (structure rules), `routes.ts` (who can get where), `lines.ts` (cabs, boarding, charge spent and returned), `people.ts` (shifts, trips, patience and its causes), `spill.ts` (heat, noise, glow, leaks), `power.ts`, `promises.ts` (promises, trust, sit-ins), `economy.ts` (dawn, Parts, wear, high water), `charter.ts`, `tuning.ts` (every gameplay number, with labels and limits), `constants.ts` (structure and time), `clock.ts`, `rng.ts`, `hash.ts`
+- `src/sim/scenarios.ts` — an empty Pier Nine, and a full Sump of about 770 people for load tests
+- `src/worker/` — `simHost.ts` owns the simulation, real-time pacing, action log and saves (no browser calls, so tests drive it directly); `simWorker.ts` is its worker shell; `snapshot.ts`, `inspect.ts` and `guide.ts` turn state into read-only data for the page; `protocol.ts` lists every message
+- `src/view/` — the three.js picture: `gfx.ts` (sprites, lights, weather, glow), `city.ts` (skyline, neighbours, pier), `modules.ts` (one sheet with every buildable piece), `cast.ts` (people and props), `crowd.ts` (draws people and cabs from snapshots), `structure.ts` (pure shape rules), `view.ts` (camera, picking, overlays, sky and water), `layout.ts` (bays to pixels). Open the page with `#still` to draw frames by hand in browser tests
+- `src/ui/` — `tools.ts` (pure build previews), `panels.ts` (inspector, line editor, charter, promises, Tally), `menu.ts` (title and settings), `settings.ts`, `tuningPanel.ts` (playtest numbers); `src/main.ts` — input and the draw loop; `src/sound.ts` — all music and sound, synthesised; `src/names.ts` — every name and line the player reads
 - `look-test/` — the approved art direction as a standalone page, kept for comparison. The game's own drawing code is in `src/view/`
-- `tests/` — Vitest; `scripts/bench.ts` — perf check (~110k ticks/sec on 1,008 agents; keep ≥100k)
+- `tests/` — Vitest; `scripts/bench.ts` — speed check on the full Sump (13,000 to 15,000 ticks/sec in a small cloud machine; the fastest play speed needs 160); `scripts/autoplay.ts` — plays the chapter and prints each day, for checking pacing after a balance change
 
 ## Commands
 
@@ -35,15 +35,13 @@ See **`docs/project-plan.md`** — it is updated with every commit and always re
 
 ## Conventions
 
-TypeScript strict; no classes in sim state (plain data + functions); per-facility gameplay numbers live in the `catalog.ts` table, economy-wide and timing tunables in `constants.ts` — either way with a comment giving the sim-time/gameplay meaning. Those files are the **defaults**: at runtime every gameplay number is read from `state.tuning` (`tuning.ts`) and changed only via the `setTuning` action, so saves pin the exact numbers they were played with and replays stay deterministic. Structural values (timebase, geometry/widths, the 8-car cap, the 0–100 stress scale) stay hardcoded. Every new mechanic gets a determinism-safe test; commit messages describe player-visible behavior, not just code.
+TypeScript strict; no classes in sim state (plain data + functions); gameplay numbers live in `tuning.ts`, each with a label and limits. Those are the **defaults**: at runtime every one is read from `state.tuning` and changed only via the `tune` action, so saves pin the exact numbers they were played with and replays stay deterministic. Structural values (timebase, plot, module widths and crews) stay hardcoded. Every new mechanic gets a determinism-safe test; commit messages describe player-visible behavior, not just code.
 
 **Every commit updates `docs/project-plan.md`**: check off completed work, adjust the remaining-work list, add a progress-log line, and record any new key decisions. Include the plan update in the same commit where possible (a PostToolUse hook in `.claude/settings.json` reminds you if you forget).
 
 ## Design guardrails from the GDD
 
-The code still implements the older design in places (elevator types, sky lobbies, star gate, quarterly rent). Replace those following GDD §17; do not extend them.
-
-- Every person stays individually simulated and visible. Patience (100 minus the code's stress value) shows through posture, pace and an icon, never by recolouring people (GDD §5).
+- Every person stays individually simulated and visible. Patience shows through posture, pace and an icon, never by recolouring people (GDD §5).
 - Every complaint, shortage or outage must be inspectable to its cause.
 - What goes down pays for what goes up: lifts spend charge climbing and return some descending loaded (GDD §7).
 - Players draw lift lines on spines and choose their own interchanges. Cabs are limited by a spine's draw limit, not a fixed count (GDD §7).

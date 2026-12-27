@@ -1,23 +1,25 @@
+import { newsText, tallyOf } from '../names';
 import type { SaveFile } from '../persist';
+import { applyAction, type LoggedAction } from '../sim/actions';
 import { dayOf } from '../sim/clock';
 import { TICKS_PER_SECOND } from '../sim/constants';
 import { newGame } from '../sim/scenarios';
-import { applyAction, tick } from '../sim/sim';
-import type { LoggedAction, SimState } from '../sim/sim';
+import { tick } from '../sim/sim';
+import type { News, SimState } from '../sim/types';
 import { inspect } from './inspect';
-import type { FromSim, Selection, ToSim } from './protocol';
-import { takeSnapshot, takeStructure } from './snapshot';
+import type { FromSim, Hud, NewsView, Selection, ToSim } from './protocol';
+import { takeHud, takeSnapshot, takeStructure } from './snapshot';
 
 export interface SaveStore {
   save(slot: string, state: SimState, log: LoggedAction[]): Promise<void>;
-  loadNewest(slots: string[]): Promise<SaveFile | null>;
+  load(slot: string): Promise<SaveFile | null>;
 }
-
 const MS_PER_TICK = 1000 / TICKS_PER_SECOND;
 const MAX_CATCH_UP_MS = 250; // after a stall, skip ahead instead of racing
 const MAX_TICKS_PER_ADVANCE = 2000;
-const SNAPSHOT_GAP_MS = 30; // at fast speeds, about 30 pictures a second is plenty
-const INSPECT_GAP_MS = 500;
+const SNAPSHOT_GAP_MS = 30; // about 30 pictures a second is plenty
+const PANEL_GAP_MS = 250;
+const KEEP_LOG = 20_000; // the log is for replays; a very long game keeps the recent part
 
 /** Owns the simulation inside the worker. It has no timers or browser calls of
  *  its own (simWorker.ts supplies those), so tests can drive it directly.
@@ -25,6 +27,7 @@ const INSPECT_GAP_MS = 500;
 export class SimHost {
   state: SimState;
   readonly log: LoggedAction[] = [];
+  private slot = '';
   private rev = 0;
   private speed = 1;
   private paused = false;
@@ -32,58 +35,51 @@ export class SimHost {
   private selection: Selection | null = null;
   private pendingMs = 0;
   private sinceSnapshot = 0;
-  private sinceInspect = 0;
+  private sincePanel = 0;
   private day = 0;
+  private told = 0; // last news id sent
+  private hud: Hud;
 
-  constructor(
-    private readonly post: (msg: FromSim) => void,
-    private readonly store: SaveStore,
-  ) {
+  constructor(private readonly post: (msg: FromSim) => void, private readonly store: SaveStore) {
     this.state = newGame('pier');
+    this.hud = takeHud(this.state);
   }
 
   handle(msg: ToSim): void {
     switch (msg.type) {
       case 'new':
-        this.replace(newGame(msg.scenario, msg.tuning), []);
+        this.slot = msg.slot;
+        this.replace(newGame(msg.scenario, msg.seed, msg.intensity, msg.tuning), []);
+        this.save();
         break;
       case 'load':
-        this.store
-          .loadNewest(msg.slots)
-          .then((file) => {
-            if (file) this.replace(file.state, file.actionLog);
-            this.note(file ? `Loaded day ${dayOf(file.state.tick) + 1}` : 'No saved tower found');
-          })
-          .catch(() => this.note('Loading failed'));
+        this.store.load(msg.slot).then((file) => {
+          if (file) { this.slot = msg.slot; this.replace(file.state, file.actionLog); }
+          this.post({ type: 'loaded', ok: file !== null });
+        }).catch(() => this.post({ type: 'loaded', ok: false }));
         break;
-      case 'save':
-        this.save(msg.slot, 'Saved');
-        break;
+      case 'save': this.save(true); break;
       case 'action': {
-        const ok = applyAction(this.state, msg.action);
-        if (ok) {
+        const refused = applyAction(this.state, msg.action);
+        if (refused === null) {
           this.log.push({ tick: this.state.tick, action: msg.action });
+          if (this.log.length > KEEP_LOG) this.log.shift();
           this.postStructure();
         }
-        this.post({ type: 'result', requestId: msg.requestId, ok });
-        this.postInspector();
+        this.post({ type: 'result', requestId: msg.requestId, refused });
+        this.postPanels();
         break;
       }
-      case 'speed':
-        this.speed = msg.speed;
-        break;
-      case 'pause':
-        this.paused = msg.paused;
-        break;
+      case 'speed': this.speed = msg.speed; break;
+      case 'pause': this.paused = msg.paused; break;
       case 'select':
         this.selection = msg.selection;
-        // Answer at once, even while paused.
-        this.postSnapshot();
-        this.postInspector();
+        this.postSnapshot(); // answer at once, even while paused
+        this.postPanels();
         break;
       case 'hidden':
         this.hidden = msg.hidden;
-        if (msg.hidden) this.save('exit');
+        if (msg.hidden) this.save();
         break;
     }
   }
@@ -93,23 +89,26 @@ export class SimHost {
     if (this.hidden) return;
     const elapsed = Math.min(ms, MAX_CATCH_UP_MS);
     this.sinceSnapshot += elapsed;
-    this.sinceInspect += elapsed;
-    if (this.sinceInspect >= INSPECT_GAP_MS) this.postInspector();
+    this.sincePanel += elapsed;
     if (this.paused) return;
-
     this.pendingMs += elapsed * this.speed;
     const due = Math.floor(this.pendingMs / MS_PER_TICK + 1e-9);
-    if (due === 0) return;
-    // A machine that can't keep up runs slower. It never saves up a debt.
-    this.pendingMs = due > MAX_TICKS_PER_ADVANCE ? 0 : Math.max(0, this.pendingMs - due * MS_PER_TICK);
-    for (let i = Math.min(due, MAX_TICKS_PER_ADVANCE); i > 0; i--) tick(this.state);
-
-    const day = dayOf(this.state.tick);
-    if (day !== this.day) {
-      this.day = day;
-      this.save('autosave', 'Autosaved');
+    if (due > 0) {
+      // A machine that can't keep up runs slower. It never saves up a debt.
+      this.pendingMs = due > MAX_TICKS_PER_ADVANCE ? 0 : Math.max(0, this.pendingMs - due * MS_PER_TICK);
+      const before = this.state.modules.length;
+      for (let i = Math.min(due, MAX_TICKS_PER_ADVANCE); i > 0; i--) tick(this.state);
+      if (this.state.modules.length !== before) this.postStructure();
+      const day = dayOf(this.state.tick);
+      if (day !== this.day) {
+        this.day = day;
+        const tally = tallyOf(this.state);
+        if (tally) this.post({ type: 'tally', tally });
+        this.save();
+      }
     }
-    if (this.sinceSnapshot >= SNAPSHOT_GAP_MS) this.postSnapshot();
+    if (this.sincePanel >= PANEL_GAP_MS) this.postPanels();
+    if (due > 0 && this.sinceSnapshot >= SNAPSHOT_GAP_MS) this.postSnapshot();
   }
 
   private replace(state: SimState, log: LoggedAction[]): void {
@@ -119,35 +118,41 @@ export class SimHost {
     this.selection = null;
     this.pendingMs = 0;
     this.day = dayOf(state.tick);
+    this.told = state.news[state.news.length - 1]?.id ?? 0;
+    this.hud = takeHud(state);
     this.postStructure();
   }
-
-  private save(slot: string, done?: string): void {
-    this.store
-      .save(slot, this.state, this.log)
-      .then(() => done && this.note(done))
-      .catch(() => this.note('Saving failed'));
+  private save(tell = false): void {
+    if (!this.slot) return;
+    this.store.save(this.slot, this.state, this.log).then(() => tell && this.post({ type: 'saved', ok: true })).catch(() => this.post({ type: 'saved', ok: false }));
   }
-
-  private note(text: string): void {
-    this.post({ type: 'note', text });
-  }
-
   private postStructure(): void {
+    this.hud = takeHud(this.state);
     this.post({ type: 'structure', structure: takeStructure(this.state, ++this.rev) });
     this.postSnapshot();
   }
-
   private postSnapshot(): void {
     this.sinceSnapshot = 0;
-    this.post({ type: 'snapshot', snapshot: takeSnapshot(this.state, this.rev, this.selection) });
+    this.hud.hour = (6 + (this.state.tick % 7200) / 300) % 24;
+    this.post({ type: 'snapshot', snapshot: takeSnapshot(this.state, this.rev, this.selection, this.hud) });
   }
-
-  private postInspector(): void {
-    this.sinceInspect = 0;
-    if (!this.selection) return;
+  /** The slower part: dials, news and the inspector, a few times a second. */
+  private postPanels(): void {
+    this.sincePanel = 0;
+    this.hud = takeHud(this.state);
+    const fresh = this.state.news.filter((n) => n.id > this.told);
+    if (fresh.length > 0) { this.told = fresh[fresh.length - 1].id; this.post({ type: 'news', items: fresh.map((n) => newsView(this.state, n)) }); }
+    if (!this.selection || this.selection.type === 'line' || this.selection.type === 'spine') return;
     const view = inspect(this.state, this.selection);
     if (!view) this.selection = null;
     this.post({ type: 'inspect', view });
   }
+}
+
+const BAD = new Set<News['kind']>(['left', 'brownout', 'broken', 'worn', 'sitin', 'seized']);
+const GOOD = new Set<News['kind']>(['kept', 'lit', 'test', 'signed', 'crown', 'through', 'party', 'repaid', 'regular']);
+function newsView(s: SimState, n: News): NewsView {
+  const module = (id: number): Selection | null => (s.modules.some((m) => m.id === id) ? { type: 'module', id } : null);
+  const to = n.kind === 'left' || n.kind === 'worn' || n.kind === 'brownout' ? module(n.a) : n.kind === 'regular' && !s.agents[n.a]?.gone ? ({ type: 'agent', id: n.a } as const) : null;
+  return { id: n.id, ...newsText(s, n), tone: BAD.has(n.kind) ? 'bad' : GOOD.has(n.kind) ? 'good' : 'plain', to };
 }

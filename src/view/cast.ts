@@ -47,10 +47,11 @@ function outline(s: Surf, cw: number, ch: number): void {
     for (const [i, j] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + i, Y = y + j; if (X >= 0 && Y >= 0 && X < s.w && Y < s.h && (X / cw | 0) === (x / cw | 0) && (Y / ch | 0) === (y / ch | 0) && s.col[(Y * s.w + X) * 4 + 3]) { add.push([x, y]); break; } }
   s.pen({ gloss: 20 }); for (const [x, y] of add) s.px(x, y, '#0c1218', 1);
 }
+const TEAL_MARK = '#4ce8d0';
 /** Where each prop sits on the sheet; filled by paintProps. */
 export const PROPS: Record<string, Rect> = {};
 export function paintProps(): Surf {
-  const s = new Surf(512, 340); let x = 0, y = 0, row = 0;
+  const s = new Surf(512, 400); let x = 0, y = 0, row = 0;
   const cell = (name: string, w: number, h: number, fn: (x: number, y: number) => void) => { if (x + w > 512) { x = 0; y += row; row = 0; } PROPS[name] = [x, y, w, h]; s.pen(); fn(x, y); x += w + 1; row = Math.max(row, h + 1); };
   cell('carBack', 21, 40, (X, Y) => { s.pen({ flags: INTERIOR, gloss: 90 }).grad(X, Y, 21, 40, ['#c89c6c', '#a07c58', '#786050']).box(X, Y, 21, 3, '#587480', '#a0c4cc', '#24343e', 5); s.g(X + 4, Y + 3, 13, 2, '#fff0c8', 1); s.r(X + 7, Y + 6, 1, 32, '#74583e', -1).r(X + 14, Y + 6, 1, 32, '#74583e', -1).box(X, Y + 38, 21, 2, '#587480', '#a0c4cc', '#24343e', 5); });
   cell('carFront', 21, 40, (X, Y) => { s.pen({ gloss: 200, metal: 10 }).r(X, Y, 1, 40, '#b0ccd4', 5).r(X + 20, Y, 1, 40, '#708c98', 5).r(X, Y + 27, 21, 1, '#b0ccd4', 6).box(X, Y + 36, 21, 4, '#688490', '#b8d8dc', '#304650', 6); s.g(X + 8, Y + 37, 5, 1, '#60ffd8', 1); });
@@ -66,17 +67,21 @@ export function paintProps(): Surf {
   cell('flyer', 16, 6, (X, Y) => { s.pen({ flags: BACKDROP }).r(X + 1, Y + 2, 13, 2, '#2c4250').r(X + 5, Y + 1, 6, 1, '#405a68'); s.g(X + 14, Y + 2, 2, 1, '#ffe8c0', 1).g(X, Y + 2, 1, 1, '#7ae0e0', 1).g(X + 4, Y + 4, 6, 1, '#68e0d8', .7); });
   cell('tram', 66, 14, (X, Y) => { s.pen({ flags: BACKDROP }).r(X, Y + 1, 65, 11, '#2a4250').r(X, Y, 65, 1, '#4c6a78').r(X, Y + 11, 65, 2, '#162834'); for (let i = 0; i < 9; i++) s.g(X + 3 + i * 7, Y + 3, 5, 4, '#ffd8a0', .7); });
   cell('drone', 14, 9, (X, Y) => { s.pen({ flags: EXPOSED, gloss: 160, metal: 7 }).box(X + 4, Y + 3, 6, 4, '#c0a468', '#f0dca0', '#6a5434', 5).r(X, Y + 2, 5, 1, '#a0bcc0', 4).r(X + 9, Y + 2, 5, 1, '#a0bcc0', 4); s.g(X + 6, Y + 7, 2, 1, '#70ffd8', 1); });
+  cell('trolley', 15, 16, (X, Y) => { s.pen({ gloss: 90 }).box(X + 1, Y, 13, 11, '#96744a', '#ccac78', '#54402a', 6).r(X + 7, Y + 1, 2, 9, '#6a5034', 7).g(X + 3, Y + 4, 2, 2, TEAL_MARK, 1).with({ metal: 6 }).r(X, Y + 11, 15, 2, '#8a9aa4', 6).r(X + 2, Y + 13, 3, 3, '#2a343c', 6).r(X + 10, Y + 13, 3, 3, '#2a343c', 6); });
   // Patience icons: three dots, jagged line, broken circle. Shape carries the meaning, colour repeats it.
   const icon = (name: string, rows: string[], c: string) => cell(name, 11, 9, (X, Y) => { rows.forEach((l, j) => [...l].forEach((ch, i) => { if (ch === '#') { for (const [a, b] of [[0, 0], [2, 0], [0, 2], [2, 2], [1, 0], [0, 1], [2, 1], [1, 2]]) { const k = ((Y + j + b) * s.w + X + i + a) * 4; if (!s.col[k + 3]) s.px(X + i + a, Y + j + b, '#0a0e14'); } } })); rows.forEach((l, j) => [...l].forEach((ch, i) => { if (ch === '#') s.g(X + i + 1, Y + j + 1, 1, 1, c, 1); })); });
   icon('mood1', ['', '', '.#.#.#', '.#.#.#'], '#e8f4ec'); icon('mood2', ['', '..#...#..', '.#.#.#.#.', '#...#...#', '#.......#'], '#ffc050'); icon('mood3', ['..##..#', '.#.....#', '#......#', '#.......', '.......#', '#......#', '.#..##.'], '#ff6450');
+  // Signs over a room in trouble: no power, no way in, water coming through.
+  icon('dark', ['....##', '...##.', '..##..', '.#####', '...##.', '..##..', '.##...'], '#ffc050'); icon('cut', ['.#####.', '#....##', '#...#.#', '#..#..#', '#.#...#', '##....#', '.#####.'], '#ff6450'); icon('leak', ['...#...', '..###..', '..###..', '.#####.', '.#####.', '..###..'], '#7cc8ff');
   for (let f = 0; f < 6; f++) cell('ray' + f, 84, 40, (X, Y) => { // drifting hologram, an invented sky ray
     const fl = Math.sin(f / 6 * 6.283); for (let i = -32; i <= 32; i++) { const t = Math.abs(i) / 32, lift = fl * t * t * 12, th = 9 * (1 - t ** 1.4) + .6; for (let k = -th; k < th * .7; k++) { const yy = 20 + k - lift + t * 4 | 0; if ((yy + f) % 3) s.g(X + 46 + i, Y + yy, 1, 1, k < -th * .55 ? '#c8fff8' : t > .7 ? '#5a98f0' : '#38d8d0', k < -th * .55 ? .95 : .42, RAY); } }
     for (let k = 0; k < 24; k++) s.g(X + 46 - 9 - k, Y + 22 + Math.sin(k * .3 + f) * 2, 1, 1, '#58f0e0', .7 - k * .02, RAY); for (const q of [-3, 4]) s.g(X + 46 + q, Y + 14, 2, 1, '#ffffff', 1, RAY); });
   // Marks for the selected thing, its route and the build outline.
   const MARK = '#8ffff0';
   for (const [name, right, low] of [['markTL', 0, 0], ['markTR', 4, 0], ['markBL', 0, 4], ['markBR', 4, 4]] as const) cell(name, 5, 5, (X, Y) => { s.g(X, Y + low, 5, 1, MARK, 1).g(X + right, Y, 1, 5, MARK, 1); });
-  for (const [name, c] of [['ok', '#58e6d0'], ['bad', '#ff6450']]) cell(name, 48, 48, (X, Y) => { for (let j = 0; j < 48; j++) for (let k = 0; k < 48; k++) if ((k + j) % 4 === 0) s.g(X + k, Y + j, 1, 1, c, .8); });
+  for (const [name, c] of [['ok', '#58e6d0'], ['bad', '#ff6450'], ['mid', '#ffc050'], ['cool', '#6c9cff']]) cell(name, 48, 48, (X, Y) => { for (let j = 0; j < 48; j++) for (let k = 0; k < 48; k++) if ((k + j) % 4 === 0) s.g(X + k, Y + j, 1, 1, c, .8); });
   cell('dot', 2, 2, (X, Y) => { s.g(X, Y, 2, 2, MARK, 1); });
+  cell('tag', 5, 5, (X, Y) => { s.g(X + 2, Y, 1, 5, '#ffe9a0', 1).g(X, Y + 2, 5, 1, '#ffe9a0', 1).g(X + 1, Y + 1, 3, 3, '#ffe9a0', 1); });
   cell('arrow', 7, 4, (X, Y) => { for (let j = 0; j < 4; j++) s.g(X + j, Y + j, 7 - j * 2, 1, MARK, 1); });
   return s.finish();
 }

@@ -2,7 +2,7 @@
 
 > **Living document — update with every commit.** After each commit: check off completed work, adjust the remaining-work list, and record any new decisions in the log below. This is the first thing to read in a new session to know where the project stands. The full spec is [game-design-document.md](game-design-document.md). The earlier spec is in [archive/](archive/game-design-document-v1.1.md).
 
-**Last updated:** 2026-12-27 (simulation connected to the three.js view)
+**Last updated:** 2026-12-27 (the Sump chapter)
 
 ---
 
@@ -15,45 +15,28 @@ The version 1 design in the [design document](game-design-document.md) is approv
 - [x] **2. Solid simulation:** fix the review's bugs, each with a test (floating rooms move to step 4 with spines, venue seats and staffing to step 4 with modules)
 - [x] **3. Connect:** simulation in a worker, new renderer, zoom and pan
 - [ ] **4. Sump:** empty pier, spines, lines, first modules, patience, trust, promises, Charter 1, sound, menus
+  - [x] Simulation rebuilt on the design's rules (bays, spines, two-track lines, crates with weight, charge spent and returned, spill, patience by cause, trust, promises, six-day turn, Charter 1 and the Lidbreaker)
+  - [x] New rooms, high water, weather from the simulation, breaking the Lid
+  - [x] Dials, build menu with previews, line editor, promises, choices, Tally, guide, news, overlays, altitude strip, undo, three slots, settings
+  - [x] Original synthesised music and sounds
+  - [ ] **Exit test:** a stranger plays 30 minutes unaided and can explain why someone is unhappy
+  - [ ] Frame rate confirmed on a real laptop with this version
+  - [ ] Left out so far: the ghost view that replays a finished trip (a person's route ahead and a worst-journeys list stand in), other plots than Pier Nine, choosing where a line's cabs wait
 - [ ] **5. Rainbelt:** water, weight and return at scale, storms, Charter 2
 - [ ] **6. Drift and Clear:** remaining modules, events, clauses, the Long Night
 - [ ] **7. Release:** accounts, payments, server saves, demo, beta
 
-**Everything below this section describes the July 2026 prototype and its old plan.** It is kept to explain the current code. Where it conflicts with the design document, the design document wins.
+The July 2026 prototype, its roadmap and its rules are gone from the code. The log and the older decisions below are kept as history.
 
-## Where the prototype is (July 2026)
+## Pacing, measured by `scripts/autoplay.ts`
 
-**M1 (vertical slice) is functionally complete** — the game is playable: build/bulldoze, a working 1★→2★ economy, tenant satisfaction driven by stress, a fully deep-linked inspector, local save/load, and a first pixel-art rendering pass over every core facility. Several systems were pulled forward from later milestones: the **admin tuning layer** (every gameplay number lives in `state.tuning`, editable in-game via the ⚙ panel, replay-safe), the **full elevator transit model** (player-placed standard/service/express shafts with sky-lobby zones and placement rules — GDD §7), and the **first M2 demand-web slice** (residents/hotel guests dine in-tower in the evening). **86 tests passing.** All that's left of M1 itself is the exit-criterion playtest.
-
-## Old roadmap (superseded)
-
-- [x] **M0 — Sim core**: deterministic tick engine, agents, pathfinding, one elevator type, debug renderer. *Exit met: 1,000 agents commuting believably; replay determinism verified; ~120k ticks/sec on 1,008 agents.*
-- [ ] **M1 — Vertical slice**: 1★→2★ content, pixel-art pass on core set, stress + inspector, save/load local. *Exit: a stranger plays 30 min unaided and can explain why tenants are angry.*
-  - [x] Playable economy: build & bulldoze via action system, funds, quarterly rent
-  - [x] Facility set: offices, condos, fast food, hotels, stairs (catalog-driven, star-gated)
-  - [x] Stress → satisfaction → rent consequences (tenants leave / complain)
-  - [x] 1★→2★ star gate on population (`economy.ts`, `STAR2_POP`)
-  - [x] Inspector deep-links — every complaint clickable to its cause (step 7)
-  - [x] Local save/load (step 8)
-  - [x] CloudScraper trademark/domain check — cleared (expired record only, no conflict); domain **cloudscraper.uk** available
-  - [x] Pixel-art pass on core facility set (step 9): `debugRenderer.ts` → `renderer.ts` — per-kind facades (office windows, condo curtains, fast food awning, hotel window+dirty tick, housekeeping/security signage, lobby checkerboard), blocky staircase, parted elevator doors, two-tone agent sprites. Hit-testing geometry untouched.
-  - [ ] Exit playtest: 30-min unaided stranger test ← next up
-- [ ] **M2 — Full ladder**: all facilities, express/service elevators, events, economy tuning, star ladder to TOWER. Sim moves into a Web Worker.
-  - [x] **Elevator transit model** (pulled forward 2026-07-08): three types — standard (intra-zone ≤30 floors), service (staff/housekeeping only), express (full height, stops only at lobby floors, and now **×3 capacity / ×2 speed** — 60 riders/car at 1.0 floors/tick — for the GDD §7 "huge capacity" tier; both multipliers tunable). Player places each at a chosen x via `placeShaft`; span derives from the lobby zone or full height. Sky lobbies placeable every 15 floors (`placeFacility` kind `lobby`) create new zones. Rules — min spacing, per-zone count, express count, height cap — all in `state.tuning`.
-  - [~] **Facility interdependency web** — broaden the demand chains beyond what M1 proved. **First slice done (2026-07-08): residents and hotel guests now take evening in-tower dining outings** (reusing the lunch "outing" machinery; eat-in only, so commercial earns off residential/hotel traffic, not just office lunches; probabilities tunable). Still to do: a distinct **shopper** role and the 3★ commercial venues (restaurant / retail / cinema); rubbish → basement recycling else garbage-truck noise (4★); service elevators carry garbage; failed-service stress (couldn't reach lunch, no parking); medical center as stress relief; parking easing lobby congestion. The architecture supports these — each is a catalog row + a schedule rule, not engine work.
-- [ ] **M3 — Platform**: accounts, Paddle checkout, server saves, entitlements, demo slice, marketing site. Sim runs server-side for validation.
-  - [ ] **Real art pass** — replaces the M1 procedural Canvas2D facades with purchased/contracted pixel art (GDD's original solo-risk mitigation, deferred out of M1). Blocked on trademark clearance (done) and a settled visual style.
-  - [ ] **Login/account system** — purchase-first flow: Paddle checkout email auto-creates the account, magic-link sign-in (GDD §16 decision #6).
-  - [ ] **Menu/UI system** — title screen, save-slot management, settings; currently the game boots straight into the canvas with no wrapper UI at all.
-  - *These three are tracked as one bundle: they're the "wrap the sim in a shippable product" layer, distinct from sim/economy work, and touch overlapping surface (the art pass likely reskins whatever menu chrome gets built). Sequence and scope together rather than picking them up independently.*
-- [ ] **M4 — Beta & polish**: closed beta via comp keys, telemetry tuning, accessibility, 10k agents @60fps.
-  - [ ] **Admin tuning interface — backend persistence** (the local version already shipped, 2026-07-08): tuning presets save to the backend account (M3 infra) instead of localStorage, so playtest configurations sync across devices and can be shared/versioned. The hard part is done — all gameplay tunables (costs, rents/wages, per-visit prices, speeds, door times, cleaning duration, stress rates, noise radii, star thresholds, quarter length, refund rules) live in `state.tuning` (`src/sim/tuning.ts`), are editable in-game via the ⚙ tuning panel, change only through the recorded `setTuning` action, and are pinned by every save's snapshot + hash — so replays always run against the exact numbers they were played with.
-- [ ] **Launch**, then post-launch: scenario mode, weekly challenge seeds, Steam wrapper.
+A plain plan, played by script on five seeds: the charter is signed on day 21 and the Lid breaks on day 24. That is about 145 minutes at 1×, or 48 at 3×. The longest gap between purchases is 360 to 386 seconds, a little over the design's five-minute rule, and it falls early. Watch this in the first playtest.
 
 ## Progress log
 
 One line per commit (newest first), so a new session can trace how we got here. New entries are dated, not hashed — an entry ships inside the commit it describes, so it can't know its own hash (`git log` has them).
 
+- 2026-12-27 — Roadmap step 4, the Sump: the first playable chapter. A new tower is an empty pier with one old spine stub. Extend spines, lay decks, draw lift lines and place ten kinds of room; people arrive by boat, work shifts, eat, bathe and lose patience for reasons you can trace. Lifts spend charge going up and give some back coming down. High water comes every sixth day. Pass the Power, Flow and Trust tests, sign the charter with one clause, send sixty Parts up by lift and break the Lid. New title page with three slots, settings, line editor, promises, the Tally, overlays, guide, music and sounds. The prototype's rules, tests and saves are replaced (SAVE_VERSION → 7). 51 tests. In software rendering the busiest tower costs no more a frame than step 3's did
 - 2026-12-27 — Roadmap step 3, Connect. The simulation runs in a web worker and the three.js view draws it: every person, line, cab, room and ramp on screen is the live game. Zoom, pan, building, removing, inspecting with links to causes, route overlay, tuning, saving and speeds all work in the new view, and the 2D canvas renderer is gone. The light follows the game's clock, and rooms glow when people are in them. New starting tower on Pier Nine with 199 people, plus the 1,080-person test tower. Everything on screen uses this game's own names. In software rendering a frame costs about 10% more than the look test at the same size. 107 tests (21 new)
 - 2026-12-27 — Removed personal details from every file. The repository stays public by choice, so none belong in files or commit messages (rule added to CLAUDE.md).
 - 2026-12-27 — Look test source added in `look-test/`: a standalone three.js scene of Pier Nine for judging the art direction and frame rate. It uses a stand-in crowd, not the game's simulation (see `look-test/README.md`).
@@ -80,6 +63,12 @@ One line per commit (newest first), so a new session can trace how we got here. 
 ## Key decisions
 
 **December 2026 (current):**
+- 2026-12-27 — Sump chapter: the charter tests count only on busy days (at least 400 trips for Flow, 400 charge for Power). Without a floor, a tower of 33 people passed on day 3.
+- 2026-12-27 — Grid taps keep working when deck 1 is shuttered. Otherwise high water blacks out every tower that depends on Meridian.
+- 2026-12-27 — Cabs on one track can't pass, so they climb and fall together, and idle cabs wait in the winch head or the pit.
+- 2026-12-27 — The Lid hangs just over deck 12 and does not move. It used to ride on the roof, which hid how far there was to go.
+- 2026-12-27 — The page previews builds itself (`src/ui/tools.ts`) from the bare structure. A test checks that it always agrees with the simulation, which has the last word.
+- 2026-12-27 — The performance guide is now relative to play: the full Sump (about 770 people) runs at 13,000 to 15,000 ticks a second in a small cloud machine, and the fastest speed needs 160.
 - 2026-12-27 — Working title is **Rise from the Sump**; CloudScraper is dropped because a tower-building game called Cloudscrapers launched on Steam in September 2026. No trademark or domain check has been done for the new title.
 - 2026-12-27 — Version 1 design approved. It replaces the star ladder, population gates, elevator types, sky lobbies, room list, quarterly rent and events. See GDD §16 and §17.
 - 2026-12-27 — three.js replaces PixiJS.
@@ -121,5 +110,5 @@ Decisions that shape work across sessions. Product/business decisions are canoni
 ## Open questions
 
 1. Price point — validate in beta (anchor $10–20).
-2. Demo cap tuning — does 1★→2★ convert? Measure in beta.
-3. Sequencing within the M3 art/login/menu bundle — which of the three to design first (the menu system likely constrains the art pass's scope, e.g. does it need a title-screen illustration, HUD chrome, etc.).
+2. Does the free demo (the first six decks) make people want the rest? Measure in beta.
+3. Is the early game too slow? See the pacing note above.

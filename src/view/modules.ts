@@ -3,23 +3,22 @@
 import { Surf, rng, text, glyph, mix, EXPOSED, INTERIOR, ARC, SIGN, BEACON, type Random, type Rect } from './paint';
 import { INK, IRON, RUST, TARP, TEAL, SODIUM, CREAM, lamp as makeLamp } from './city';
 import type { Light } from './gfx';
-import { BAY, DECK, LANE_W, TILE } from './layout';
+import { BAY, DECK } from './layout';
 import { BOARD } from './title';
-import { STAIR_WIDTH } from '../sim/constants';
-import { CATALOG } from '../sim/catalog';
-import type { FacilityKind } from '../sim/types';
+import { SHAPE } from '../sim/tuning';
+import type { ModuleKind } from '../sim/types';
 
 export const ROOM_H = 43;
 /** A painted piece: its place on the sheet, and lights and steam relative to it. */
 export interface Piece { uv: Rect; lights: Light[]; steam: [number, number][] }
-type RoomKind = Exclude<FacilityKind, 'lobby'>;
+export type RoomKind = Exclude<ModuleKind, 'crown'>;
 export interface Pieces {
   art: Surf;
   rooms: Record<RoomKind, Piece[]>;
-  hall: Piece[]; concourse: Piece[]; walkway: Piece[];
+  walkway: Piece[];
   plate: Piece; post: Piece; rail: Piece; ramp: Piece;
-  lane: Record<'standard' | 'service' | 'express', Piece>; laneOpen: Piece; laneTop: Piece; sill: Piece;
-  roof: Piece[]; board: Piece; signs: Piece[]; notice: Piece;
+  lane: Piece; laneOpen: Piece; laneTop: Piece; sill: Piece; stop: Piece; track: Piece;
+  roof: Piece[]; board: Piece; signs: Piece[]; crown: Piece[]; banner: Piece;
 }
 
 const WARM = ['#362c2c', '#4c3c36', '#5e4c40'], TILED = ['#1c4248', '#24545a', '#2c666a'], COOL = ['#1a2a38', '#243848', '#304858'], DUSK = ['#2c2c40', '#3a3a50', '#4a4a60'];
@@ -59,70 +58,94 @@ function capsules(r: Room, x0: number, cw: number, ladder: boolean): void {
   if (!ladder) return;
   const X = r.x + x0 + cw + 3; s.with({ metal: 9, gloss: 120 }).r(X, r.y + 9, 1, 30, '#98a8ac', 7).r(X + 5, r.y + 9, 1, 30, '#98a8ac', 7); for (let k = 0; k < 9; k++) s.r(X, r.y + 11 + k * 3, 6, 1, '#b8c8cc', 8); s.with({ metal: 0 });
 }
-const WORK: Fill[] = [
-  r => { const { s, R } = r; r.awning(3, 8, 48, TARP[0], 7); s.with({ metal: 6 }); // repair bench with an arc lamp
-    for (let k = 0; k < 18; k++) s.r(r.x + 5 + (k % 9) * 5, r.y + 17 + (k / 9 | 0) * 6, 3, 4, ['#b88858', '#68a8a8', '#a0aeb4', '#7c6a90'][R() * 4 | 0], 5);
-    s.box(r.x + 5, r.b - 14, 44, 11, '#4a5a64', '#90a4aa', '#26323a', 5).box(r.x + 14, r.b - 20, 12, 6, '#b8c0b8', '#eef4e8', '#66706c', 7).g(r.x + 23, r.b - 18, 2, 2, TEAL, 1).with({ metal: 0 }).g(r.x + 37, r.b - 17, 2, 2, '#e8ffff', 1, ARC); r.lit(38, 26, 46, '#b8f0ff', 1.2, { group: ARC }); r.lamp(27, CREAM, .95, 50); },
-  r => { const { s, R } = r; s.with({ metal: 6 }).box(r.x + 6, r.b - 14, 42, 3, '#8a9aa0', '#c8d8dc', '#46545c', 6).r(r.x + 9, r.b - 11, 2, 8, '#56646c', 4).r(r.x + 43, r.b - 11, 2, 8, '#56646c', 4); // tool wall
-    for (let k = 0; k < 14; k++) s.r(r.x + 6 + k * 3, r.y + 10 + R() * 2, 1 + R() * 2, 4 + R() * 5, ['#a8b8bc', '#b08058', '#5a9a98'][R() * 3 | 0], 5);
-    s.box(r.x + 14, r.b - 21, 12, 7, '#b0885c', '#e0bc88', '#6a4c34', 7).g(r.x + 32, r.b - 20, 10, 6, TEAL, .7).with({ metal: 0 }); r.lit(37, 24, 32, TEAL, .7); r.lamp(20, SODIUM, 1); },
-  r => { const { s } = r; s.with({ metal: 8, gloss: 120 }).box(r.x + 5, r.y + 9, 44, 31, '#3c4c58', '#7c929c', '#1c2830', 6).box(r.x + 9, r.y + 13, 28, 17, '#2a3640', '#54666e', '#141c22', 4); // small press
-    for (let k = 0; k < 11; k++) s.g(r.x + 11, r.y + 17 + k, 24, 1, k < 4 ? '#ffe0a0' : k < 8 ? '#ff9c50' : '#d8683c', .95 - k * .03); s.r(r.x + 19, r.y + 13, 8, 7, '#8a989c', 7).r(r.x + 15, r.y + 20, 16, 2, '#b8c8cc', 8);
-    for (let k = 0; k < 3; k++) s.g(r.x + 40, r.y + 14 + k * 4, 2, 2, k ? TEAL : CREAM, 1); for (let k = 0; k < 4; k++) s.r(r.x + 40, r.y + 28 + k * 3, 7, 1, '#1c2830', 5); s.with({ metal: 0 }); r.lit(23, 22, 66, '#ff9448', 1.35); r.steam.push([41, 10]); },
-  r => { const { s, R } = r; s.with({ gloss: 140, metal: 3 }); // signal desk: a wall of small screens
-    for (let j = 0; j < 2; j++) for (let i = 0; i < 4; i++) { const c = [TEAL, '#ffd890', '#a9c4ff'][R() * 3 | 0], X = r.x + 6 + i * 11, Y = r.y + 10 + j * 9; s.box(X, Y, 10, 8, '#1c2c38', '#52707c', '#0e1820', 4).g(X + 1, Y + 1, 8, 5, c, .32); for (let q = 0; q < 2; q++) s.g(X + 2, Y + 2 + q * 2, 2 + R() * 5, 1, c, 1); }
-    s.box(r.x + 5, r.b - 13, 44, 3, '#6c7a8a', '#a8b8c4', '#3a4450', 6).with({ metal: 0 }).r(r.x + 8, r.b - 10, 2, 7, '#3a4450', 4).r(r.x + 44, r.b - 10, 2, 7, '#3a4450', 4).box(r.x + 17, r.b - 8, 7, 5, '#7a5a78', '#ac88a4', '#4a3650', 6); r.lit(27, 20, 52, '#8fe4e0', 1); r.lamp(42, CREAM, .7, 46); },
+const cloth = (r: Room, x: number, y: number, n: number, w = 6, h = 13): void => { for (let i = 0; i < n; i++) { const t = TARP[(i + 1) % 4], X = r.x + x + i * (w + 1); r.s.r(X, r.y + y, w, h, t[0], 4).r(X, r.y + y, w, 1, t[1], 5).r(X + w - 1, r.y + y, 1, h, t[2], 3); } };
+const loft: Fill = r => { capsules(r, 3, 32, true); if (r.R() > .5) r.s.box(r.x + 38, r.b - 9, 7, 6, '#7a5a78', '#ac88a4', '#4a3650', 5); };
+/** Two rooms in one: a bunk and curtain, then a bench with a sewing arm. */
+const shop = (v: number): Fill => r => { const { s, R } = r; capsules(r, 3, 30, false); s.r(r.x + 37, r.y + 8, 1, 32, INK, 3); cloth(r, 39, 9, 2, 6, 30);
+  s.with({ metal: 5 }).box(r.x + 57, r.b - 14, 34, 3, '#8a6c4c', '#bc9870', '#4c3a2a', 6).r(r.x + 60, r.b - 11, 2, 8, '#5a4632', 4).r(r.x + 86, r.b - 11, 2, 8, '#5a4632', 4).box(r.x + 64, r.b - 21, 12, 7, v ? '#5a8a88' : '#a86a58', '#d8b098', '#503430', 7).r(r.x + 72, r.b - 23, 2, 9, '#c8d4d4', 8).with({ metal: 0 });
+  for (let k = 0; k < 9; k++) s.r(r.x + 57 + k * 4, r.y + 14, 3, 4 + R() * 3, TARP[R() * 4 | 0][R() * 2 | 0], 5); s.r(r.x + 56, r.y + 21, 36, 1, '#8a9aa0', 6).g(r.x + 80, r.b - 19, 7, 5, v ? TEAL : CREAM, .8); r.lit(83, 26, 34, v ? TEAL : CREAM, .7); r.lamp(68, SODIUM, 1, 54); };
+const STALL: Fill[] = [
+  r => { const { s, R } = r; r.awning(2, 8, 44, TARP[0], 7); s.with({ metal: 6 }); // bench with an arc lamp
+    for (let k = 0; k < 16; k++) s.r(r.x + 4 + (k % 8) * 5, r.y + 17 + (k / 8 | 0) * 6, 3, 4, ['#b88858', '#68a8a8', '#a0aeb4', '#7c6a90'][R() * 4 | 0], 5);
+    s.box(r.x + 4, r.b - 14, 40, 11, '#4a5a64', '#90a4aa', '#26323a', 5).box(r.x + 12, r.b - 20, 12, 6, '#b8c0b8', '#eef4e8', '#66706c', 7).g(r.x + 21, r.b - 18, 2, 2, TEAL, 1).with({ metal: 0 }).g(r.x + 34, r.b - 17, 2, 2, '#e8ffff', 1, ARC); r.lit(35, 26, 44, '#b8f0ff', 1.2, { group: ARC }); r.lamp(23, CREAM, .95, 50); },
+  r => { const { s, R } = r; s.with({ metal: 6 }).box(r.x + 4, r.b - 14, 40, 3, '#8a9aa0', '#c8d8dc', '#46545c', 6).r(r.x + 7, r.b - 11, 2, 8, '#56646c', 4).r(r.x + 39, r.b - 11, 2, 8, '#56646c', 4); // tool wall
+    for (let k = 0; k < 13; k++) s.r(r.x + 5 + k * 3, r.y + 10 + R() * 2, 1 + R() * 2, 4 + R() * 5, ['#a8b8bc', '#b08058', '#5a9a98'][R() * 3 | 0], 5);
+    s.box(r.x + 12, r.b - 21, 12, 7, '#b0885c', '#e0bc88', '#6a4c34', 7).g(r.x + 29, r.b - 20, 10, 6, TEAL, .7).with({ metal: 0 }); r.lit(34, 24, 32, TEAL, .7); r.lamp(18, SODIUM, 1); },
 ];
-const counter: Fill = r => { const { s, R } = r; // eight seats at the counter, a tank of steam and paper lamps
-  for (let k = 0; k < 8; k++) s.r(r.x + 5 + k * 6, r.y + 17, 4, 3, '#8a6a4c', 4); for (let k = 0; k < 17; k++) s.r(r.x + 5 + k * 2.8, r.y + 13 + R(), 2, 4, ['#d89858', '#6aa89c', '#e8d8b0', '#a87c98'][R() * 4 | 0], 5);
-  s.with({ gloss: 140 }).box(r.x + 3, r.b - 16, 54, 3, '#b08a5c', '#ecc890', '#66482e', 6).box(r.x + 5, r.b - 13, 50, 10, '#2c5a5c', '#4c8a88', '#183436', 5); for (let k = 0; k < 9; k++) s.r(r.x + 7 + k * 5, r.b - 12, 3, 8, k & 1 ? '#3a7070' : '#224a4c', 6);
-  s.with({ metal: 8 }).box(r.x + 9, r.b - 22, 10, 6, '#90a0a4', '#d8e4e4', '#4c5a60', 7).box(r.x + 34, r.b - 20, 7, 4, '#90a0a4', '#d8e4e4', '#4c5a60', 7).with({ metal: 0 });
-  for (const q of [64, 74, 84]) s.box(r.x + q, r.b - 10, 6, 2, '#b08a5c', '#ecc890', '#66482e', 5).r(r.x + q + 2, r.b - 8, 2, 5, '#5a4632', 4); script(s, r.x + 62, r.y + 14, 4, CREAM, R); r.lit(76, 18, 40, CREAM, .6);
-  for (const x of [14, 44, 80]) { s.r(r.x + x, r.y + 6, 1, 2, INK).g(r.x + x - 3, r.y + 8, 7, 5, '#ffa858', 1).g(r.x + x - 1, r.y + 9, 3, 3, '#fff0c0', 1); r.lit(x, 12, 50, '#ffa050', 1); } r.steam.push([14, 20]); };
-const wash: Fill = r => { const { s, R } = r; s.with({ gloss: 190 }); for (let j = 0; j < 7; j++) for (let i = 0; i < r.w / 6 - 1; i++) s.r(r.x + 2 + i * 6 + (j & 1) * 3, r.y + 8 + j * 4, 5, 3, ['#2c7478', '#358488', '#286468'][R() * 3 | 0], 2);
-  for (const q of [6, 27, 48]) { s.with({ metal: 6 }).box(r.x + q, r.b - 17, 18, 14, '#5c8084', '#b0dcd8', '#2c4c50', 6).with({ metal: 0 }); for (let y = -4; y <= 4; y++) { const n = Math.sqrt(16 - y * y) | 0; s.g(r.x + q + 9 - n, r.b - 9 + y, n * 2 + 1, 1, '#56f0dc', .6); } } r.lit(36, 32, 54, '#48e8d4', 1.2, { seg: [24, 0] });
-  for (let i = 0; i < 3; i++) { const t = TARP[i + 1], X = r.x + 66 + i * 7; s.r(X, r.y + 14, 6, 13, t[0], 4).r(X, r.y + 14, 6, 1, t[1], 5).r(X + 5, r.y + 14, 1, 13, t[2], 3); } s.r(r.x + 64, r.y + 13, 23, 1, '#a0aeb0', 6); r.lamp(76, CREAM, .8, 50); r.steam.push([15, 24], [57, 24]); };
-const warden: Fill = r => { const { s, R } = r; for (let i = 0; i < 4; i++) { const X = r.x + 5 + i * 9; s.with({ metal: 7, gloss: 120 }).box(X, r.y + 12, 8, 28, '#485864', '#80949c', '#222e36', 5).r(X + 5, r.y + 24, 1, 4, '#c8d4d4', 7); for (let k = 0; k < 3; k++) s.r(X + 2, r.y + 15 + k * 2, 4, 1, '#1c2830', 4); }
-  s.with({ metal: 0 }).box(r.x + 46, r.y + 10, 38, 15, '#1c2c38', '#52707c', '#0e1820', 4); for (let k = 0; k < 6; k++) s.g(r.x + 49 + k * 5, r.y + 21 - R() * 7, 3, 2 + R() * 3, k % 3 ? TEAL : CREAM, .9); r.lit(65, 18, 46, TEAL, .9); s.box(r.x + 48, r.b - 13, 34, 3, '#8a6c4c', '#bc9870', '#4c3a2a', 6).r(r.x + 51, r.b - 10, 2, 7, '#5a4632', 4).r(r.x + 77, r.b - 10, 2, 7, '#5a4632', 4); r.lamp(24, CREAM, .9, 50); };
-const hall = (i: number): Fill => r => { const { s, R } = r; s.with({ gloss: 120, metal: 4 }).box(r.x + 6, r.y + 10, 36, 13, '#1c2c38', '#52707c', '#0e1820', 4); script(s, r.x + 9, r.y + 12, 4, i % 2 ? CREAM : TEAL, R); s.g(r.x + 9, r.y + 19, 12 + R() * 16, 1, i % 2 ? TEAL : CREAM, .8); r.lit(24, 18, 44, i % 2 ? SODIUM : TEAL, .9); s.with({ metal: 0 }); r.bench(9); if (i === 1) s.box(r.x + 38, r.b - 10, 8, 7, '#a07c50', '#d0a874', '#5c462e', 6); };
-const concourse = (i: number): Fill => r => { r.lamp(24, i & 1 ? CREAM : SODIUM, .85); r.bench(8, 22); r.plant(38); for (let k = 0; k < 4; k++) { const y = r.y + 16 + Math.sin((k + .5) / 4 * Math.PI) * 4, t = TARP[(k + i) % 4]; for (let q = 0; q < 5; q++) r.s.r(r.x + 6 + k * 10 + q * .5, y + q, 5 - q, 1, t[q > 2 ? 0 : 1], 4); } };
+/** Scrap goes in on the left, passes the furnace and the press, and leaves as crates. */
+const fabricator: Fill = r => { const { s, R } = r;
+  for (let k = 0; k < 34; k++) s.r(r.x + 4 + R() * 24, r.b - 4 - R() * R() * 15, 2 + R() * 4, 2, ['#7a5a44', '#54706c', '#8a989c', '#6a4636'][R() * 4 | 0], 4);
+  s.with({ metal: 8, gloss: 120 }).box(r.x + 34, r.y + 9, 42, 31, '#3c4c58', '#7c929c', '#1c2830', 6).box(r.x + 38, r.y + 13, 26, 18, '#2a3640', '#54666e', '#141c22', 4);
+  for (let k = 0; k < 13; k++) s.g(r.x + 40, r.y + 16 + k, 22, 1, k < 4 ? '#ffe8b0' : k < 9 ? '#ff9c50' : '#d8683c', .95 - k * .03); for (let k = 0; k < 3; k++) s.g(r.x + 68, r.y + 14 + k * 5, 3, 3, k ? TEAL : CREAM, 1);
+  s.box(r.x + 80, r.b - 11, 60, 4, '#52646e', '#90a8b0', '#26323a', 6); for (let k = 0; k < 8; k++) s.r(r.x + 82 + k * 7, r.b - 10, 3, 2, '#1c2830', 6).r(r.x + 84 + k * 8, r.b - 7, 1, 4, '#3a4a54', 4);
+  s.box(r.x + 86, r.y + 7, 16, 9, '#6a7a84', '#a8bcc4', '#36444c', 7).r(r.x + 92, r.y + 16, 4, 8, '#b8c8cc', 8).box(r.x + 87, r.y + 24, 14, 3, '#8a989c', '#d0dce0', '#46545c', 8).with({ metal: 0 });
+  for (const q of [108, 124]) s.box(r.x + q, r.b - 21, 11, 10, '#96744a', '#ccac78', '#54402a', 7).r(r.x + q + 5, r.b - 20, 1, 8, '#6a5034', 8);
+  s.g(r.x + 91, r.b - 14, 5, 2, '#ffd890', 1); r.lit(51, 24, 84, '#ff9448', 1.45); r.lit(94, 28, 36, '#ffd890', .7); r.lamp(124, CREAM, .8, 50); r.steam.push([44, 9], [68, 9]); };
+/** Eight seats, a tank of steam and paper lamps in one bay. */
+const counter = (v: number): Fill => r => { const { s, R } = r, c = v ? '#ff9a70' : '#ffa858';
+  for (let k = 0; k < 13; k++) s.r(r.x + 4 + k * 3, r.y + 15 + R(), 2, 4, ['#d89858', '#6aa89c', '#e8d8b0', '#a87c98'][R() * 4 | 0], 5); s.r(r.x + 3, r.y + 19, 41, 1, '#8a6a4c', 6);
+  s.with({ gloss: 140 }).box(r.x + 2, r.b - 15, 44, 3, '#b08a5c', '#ecc890', '#66482e', 6).box(r.x + 4, r.b - 12, 40, 9, v ? '#6a3c44' : '#2c5a5c', v ? '#a86a6c' : '#4c8a88', '#183436', 5); for (let k = 0; k < 8; k++) s.r(r.x + 6 + k * 5, r.b - 11, 2, 7, v ? '#84505a' : '#3a7070', 6);
+  s.with({ metal: 8 }).box(r.x + 6, r.b - 21, 10, 6, '#90a0a4', '#d8e4e4', '#4c5a60', 7).box(r.x + 27, r.b - 19, 7, 4, '#90a0a4', '#d8e4e4', '#4c5a60', 7).with({ metal: 0 });
+  for (const x of [8, 24, 40]) { s.r(r.x + x, r.y + 6, 1, 2, INK).g(r.x + x - 3, r.y + 8, 7, 5, c, 1).g(r.x + x - 1, r.y + 9, 3, 3, '#fff0c0', 1); } r.lit(24, 12, 62, '#ffa050', 1.25, { seg: [15, 0] }); r.steam.push([11, 21]); };
+/** Tiled tubs, warm water and towels. */
+const bath: Fill = r => { const { s, R } = r; s.with({ gloss: 190 }); for (let j = 0; j < 7; j++) for (let i = 0; i < r.w / 6 - 1; i++) s.r(r.x + 2 + i * 6 + (j & 1) * 3, r.y + 8 + j * 4, 5, 3, ['#2c7478', '#358488', '#286468'][R() * 3 | 0], 2);
+  s.with({ metal: 6 }).box(r.x + 6, r.b - 14, 60, 11, '#5c8084', '#b0dcd8', '#2c4c50', 6).box(r.x + 72, r.b - 14, 34, 11, '#5c8084', '#b0dcd8', '#2c4c50', 6).with({ metal: 0 });
+  for (const [q, n] of [[8, 56], [74, 30]]) for (let k = 0; k < 4; k++) s.g(r.x + q, r.b - 12 + k, n, 1, k ? '#46d8c8' : '#c0fff4', .75 - k * .12);
+  for (const q of [22, 46, 88]) s.r(r.x + q, r.y + 9, 1, 12, '#a0b8bc', 7).r(r.x + q - 2, r.y + 9, 5, 2, '#c8dcdc', 7); r.lit(36, 30, 62, '#48e8d4', 1.2, { seg: [26, 0] }); r.lit(88, 30, 44, '#48e8d4', 1, { seg: [12, 0] });
+  cloth(r, 113, 13, 4); s.r(r.x + 111, r.y + 12, 31, 1, '#a0aeb0', 6); r.bench(113, 26); r.lamp(126, CREAM, .85, 50); r.steam.push([18, 26], [46, 26], [88, 26]); };
+/** A Meridian Grid cabinet: neat, sealed and not from round here. */
+const tap: Fill = r => { const { s } = r; s.with({ metal: 7, gloss: 170 }).box(r.x + 8, r.y + 9, 32, 31, '#c0c8cc', '#f0f6f8', '#6a767c', 7).box(r.x + 12, r.y + 13, 24, 11, '#16222c', '#46606c', '#0a1016', 8); for (let k = 0; k < 5; k++) s.g(r.x + 14 + k * 4, r.y + 21 - (k * 7 % 5), 3, 2 + k * 7 % 5, '#8cc8ff', 1);
+  for (let k = 0; k < 4; k++) s.r(r.x + 13 + k * 6, r.y + 28, 4, 8, '#8a969c', 8).r(r.x + 13 + k * 6, r.y + 28, 4, 1, '#e0e8ea', 8); for (const q of [4, 42]) s.r(r.x + q, r.y + 6, 2, 34, '#2c3a44', 5).r(r.x + q, r.y + 6, 1, 34, '#64788a', 6); s.with({ metal: 0 }); r.lit(24, 18, 44, '#8cc8ff', 1); };
+/** The wheel itself turns, so view.ts draws it. */
+const turbine: Fill = r => { const { s } = r; s.with({ metal: 6 }).grad(r.x + 2, r.y + 8, 44, 32, ['#101c26', '#0c1820', '#0a2028']).box(r.x + 1, r.y + 34, 46, 3, '#54686c', '#90b0b0', '#283438', 5).box(r.x + 2, r.y + 8, 5, 26, '#4a5e68', '#7c98a0', '#26343c', 6).box(r.x + 41, r.y + 8, 5, 26, '#4a5e68', '#7c98a0', '#26343c', 6); for (let k = 0; k < 3; k++) s.g(r.x + 3, r.y + 12 + k * 6, 2, 2, TEAL, 1); s.with({ metal: 0 }); r.lit(24, 24, 40, TEAL, .8); };
+const vault: Fill = r => { const { s } = r; for (let i = 0; i < 4; i++) { const X = r.x + 6 + i * 22; s.with({ metal: 8, gloss: 160 }).box(X, r.y + 10, 17, 30, '#4a5a68', '#90a8b4', '#26323c', 6).box(X + 5, r.y + 7, 7, 3, '#a88858', '#e0c088', '#5a4428', 7).box(X + 3, r.y + 14, 11, 20, '#14202a', '#3c5460', '#0a1016', 7).with({ metal: 0 }); for (let k = 0; k < 5; k++) s.g(X + 5, r.y + 30 - k * 4, 7, 2, k > 3 ? CREAM : TEAL, .95 - k * .1); r.lit(6 + i * 22 + 8, 24, 26, TEAL, .75); } s.sag(r.x + 12, r.y + 7, r.x + 84, r.y + 7, 2, '#a86a48'); };
+/** The way in: arrivals board, benches, scales for the Parts. */
+const pier: Fill = r => { const { s, R } = r; s.with({ gloss: 120, metal: 4 }).box(r.x + 10, r.y + 9, 60, 14, '#1c2c38', '#52707c', '#0e1820', 4); script(s, r.x + 14, r.y + 11, 8, TEAL, R); s.g(r.x + 14, r.y + 19, 40, 1, CREAM, .8); r.lit(40, 18, 60, TEAL, .9, { seg: [20, 0] });
+  s.box(r.x + 154, r.y + 9, 44, 14, '#1c2c38', '#52707c', '#0e1820', 4); script(s, r.x + 158, r.y + 11, 5, SODIUM, R); r.lit(176, 18, 52, SODIUM, .9); s.with({ metal: 0 }); r.bench(16); r.bench(50); r.bench(200, 30); r.plant(86); r.plant(236);
+  s.with({ metal: 6 }).box(r.x + 152, r.b - 8, 30, 5, '#6a7a84', '#a8bcc4', '#36444c', 5).r(r.x + 182, r.b - 24, 2, 21, '#8a9aa4', 6).g(r.x + 179, r.b - 28, 8, 5, CREAM, 1).with({ metal: 0 }); for (const [q, k] of [[156, 18], [168, 18]]) s.box(r.x + q, r.b - k, 11, 10, '#96744a', '#ccac78', '#54402a', 6); r.lamp(70, CREAM, .8, 60); r.lamp(214, CREAM, .8, 60); };
+const concourse = (v: number): Fill => r => { for (let q = 0; q < 3; q++) r.lamp(24 + q * 48, (q + v) & 1 ? CREAM : SODIUM, .9); r.bench(12, 28); r.bench(100, 28); r.plant(52); r.plant(92); r.s.with({ metal: 5 }).box(r.x + 60, r.b - 22, 22, 19, '#1c2c38', '#52707c', '#0e1820', 6).with({ metal: 0 }); for (let k = 0; k < 4; k++) r.s.g(r.x + 63, r.b - 19 + k * 4, 6 + r.R() * 10, 2, k & 1 ? CREAM : TEAL, .9); r.lit(71, 30, 40, TEAL, .8);
+  for (let k = 0; k < 14; k++) { const y = r.y + 13 + Math.sin((k + .5) / 14 * Math.PI) * 5, t = TARP[(k + v) % 4]; for (let q = 0; q < 5; q++) r.s.r(r.x + 4 + k * 10 + q * .5, y + q, 5 - q, 1, t[q > 2 ? 0 : 1], 4); } };
 /** Bare deck between modules: people cross it, nobody has moved in. */
 const walkway = (i: number): Fill => r => { const { s, R } = r; s.speck(r.x, r.y + 8, r.w, 34, '#1c2833', 70, R); if (i) s.line(r.x + 30, r.b - 3, r.x + 34, r.y + 14, '#7c6448', 5).line(r.x + 40, r.b - 3, r.x + 35, r.y + 14, '#645038', 5); else s.box(r.x + 8, r.b - 12, 13, 9, '#6a5238', '#94764e', '#3a2c1e', 4); r.lamp(24, CREAM, .5, 44); };
 function script(s: Surf, x: number, y: number, n: number, c: string, R: Random): void { for (let i = 0; i < n; i++) glyph(s, x + i * 6.5, y, c, R, .95); }
 
 export function paintPieces(): Pieces {
-  const s = new Surf(768, 560), R = rng(77); let X = 0, Y = 0, row = 0;
+  const s = new Surf(768, 720), R = rng(77); let X = 0, Y = 0, row = 0;
   const cell = (w: number, h: number, fn: (x: number, y: number, p: Piece) => void): Piece => {
     if (X + w > s.w) { X = 0; Y += row; row = 0; }
     if (Y + h > s.h) throw new Error('module sheet is full');
     const p: Piece = { uv: [X, Y, w, h], lights: [], steam: [] }; s.pen(); fn(X, Y, p); X += w + 1; row = Math.max(row, h + 1); return p; };
   const room = (w: number, ramp: string[], fill: Fill): Piece => cell(w, ROOM_H, (x, y, p) => { const r = new Room(s, R, x, y, w).shell(ramp); fill(r); p.lights = r.lights; p.steam = r.steam; });
-  const width = (k: RoomKind) => CATALOG[k].width * TILE, both = (a: string[], b: string[], f: Fill, w: number) => [room(w, a, f), room(w, b, f)];
+  const set = (k: RoomKind, ...looks: [string[], Fill][]) => looks.map(([ramp, fill]) => room(SHAPE[k].width * BAY, ramp, fill));
   const iron = { flags: EXPOSED, gloss: 130, metal: 7 };
 
   const rooms: Pieces['rooms'] = {
-    office: WORK.flatMap((f, i) => both([IRON, DUSK, IRON, COOL][i], [WARM, COOL, DUSK, DUSK][i], f, width('office'))),
-    condo: [DUSK, WARM, IRON, DUSK, WARM].map(ramp => room(width('condo'), ramp, r => { capsules(r, 4, 31, true); capsules(r, 52, 31, true); })),
-    fastfood: both(WARM, DUSK, counter, width('fastfood')),
-    hotel: [WARM, DUSK, IRON, COOL].map(ramp => room(width('hotel'), ramp, r => capsules(r, 2, 20, false))),
-    housekeeping: both(TILED, COOL, wash, width('housekeeping')),
-    security: both(COOL, IRON, warden, width('security')),
+    hall: set('hall', [WARM, pier]),
+    loft: set('loft', ...[DUSK, WARM, IRON, DUSK, WARM, COOL].map((ramp): [string[], Fill] => [ramp, loft])),
+    workshop: set('workshop', [WARM, shop(0)], [DUSK, shop(1)], [IRON, shop(0)]),
+    stall: set('stall', [IRON, STALL[0]], [WARM, STALL[1]], [COOL, STALL[0]]),
+    fabricator: set('fabricator', [IRON, fabricator], [COOL, fabricator]),
+    noodle: set('noodle', [WARM, counter(0)], [DUSK, counter(1)], [WARM, counter(1)]),
+    bathhouse: set('bathhouse', [TILED, bath]),
+    tap: set('tap', [COOL, tap]), turbine: set('turbine', [IRON, turbine]), battery: set('battery', [COOL, vault]), concourse: set('concourse', [DUSK, concourse(0)], [WARM, concourse(1)]),
   };
-  const lane = (track: string): Piece => cell(LANE_W, DECK, (x, y) => { s.pen({ flags: INTERIOR, gloss: 120, metal: 6 }).grad(x, y, LANE_W, DECK, ['#0e1a24', '#14222e', '#1a2a36']); for (let j = 0; j < DECK; j += 12) s.line(x + 4, y + j, x + 23, y + j + 11, '#24384a', 1); for (const [q, c] of [[7, '#4c7a84'], [10, '#7a5c44'], [19, '#54506c']] as [number, string][]) s.r(x + q, y, 1, DECK, c, 3); for (const q of [2, 25]) s.r(x + q, y, 1, DECK, track, 5).r(x + q + 1, y, 1, DECK, '#4a6472', 5); s.g(x, y + 18, 2, 3, TEAL, .9); });
   return {
-    rooms,
-    hall: [0, 1, 2].map(i => room(BAY, WARM, hall(i))), concourse: [0, 1, 2].map(i => room(BAY, DUSK, concourse(i))), walkway: [0, 1].map(i => room(BAY, IRON, walkway(i))),
+    rooms, walkway: [0, 1].map(i => room(BAY, IRON, walkway(i))),
     plate: cell(BAY, 5, (x, y) => { s.pen(iron).box(x, y, BAY, 5, '#48606c', '#8cb0b8', '#1c2a34', 6); for (let i = 0; i < 2; i++) if (R() > .3) s.r(x + i * 24, y + 1, 12 + R() * 11, 3, RUST[R() * 3 | 0], 6.4); for (let i = 4; i < BAY; i += 16) s.px(x + i, y + 2, '#1c2a34', 4); }),
     post: cell(6, DECK, (x, y) => { s.pen(iron).grad(x, y, 6, DECK, ['#5c7480', '#46596a', '#344450'], 5).r(x, y, 1, DECK, '#8cacb4', 3).r(x + 5, y, 1, DECK, '#1c2a34', 3); for (let j = 9; j < DECK; j += 12) s.px(x + 3, y + j, '#a0bcc4', 7); s.r(x, y + 20, 6, 8, RUST[0], 6).r(x, y + 38, 6, 4, RUST[2], 6); }),
     rail: cell(BAY, 7, (x, y) => { s.pen({ flags: EXPOSED, gloss: 140, metal: 8 }).r(x, y + 6, BAY, 1, '#8cacb4', 4).r(x + 24, y, 1, 6, '#64808a', 5); }),
-    ramp: cell(STAIR_WIDTH * TILE, DECK * 2 - 5, (x, y) => { // two flights that double back at a landing
-      const w = STAIR_WIDTH * TILE, h = DECK * 2 - 5, r = new Room(s, R, x, y, w); new Room(s, R, x, y, w).shell(IRON); s.pen({ flags: INTERIOR, gloss: 40 }).grad(x, y + ROOM_H, w, 5, IRON); new Room(s, R, x, y + DECK, w).shell(IRON);
+    ramp: cell(BAY, DECK * 2 - 5, (x, y) => { // two flights that double back at a landing
+      const w = BAY, h = DECK * 2 - 5, r = new Room(s, R, x, y, w); new Room(s, R, x, y, w).shell(IRON); s.pen({ flags: INTERIOR, gloss: 40 }).grad(x, y + ROOM_H, w, 5, IRON); new Room(s, R, x, y + DECK, w).shell(IRON);
       s.pen({ flags: INTERIOR, gloss: 110, metal: 7 }); for (let k = 0; k < w - 4; k++) { const t = k / (w - 6), low = y + h - Math.min(24, Math.round(t * 24)) - 1, high = y + h - DECK + Math.min(24, Math.round(t * 24)) - 1; for (const Y0 of [low, high]) s.r(x + 1 + k, Y0, 1, 3, k % 5 === 0 ? '#b8c8cc' : '#6c828a', 6).px(x + 1 + k, Y0 + 3, '#1c2830', 4); if (k % 9 === 4) s.r(x + 1 + k, low - 8, 1, 8, '#7c9094', 6).r(x + 1 + k, high - 8, 1, 8, '#7c9094', 6); s.px(x + 1 + k, low - 8, '#94a8ac', 6).px(x + 1 + k, high - 8, '#94a8ac', 6); }
       s.pen({ flags: INTERIOR }).g(x + w - 6, y + 60, 3, 5, CREAM, 1); r.lights.push(makeLamp(w - 5, 62, 60, SODIUM, { ext: 0, k: .9, clip: [0, 0, w, h] })); }),
-    lane: { standard: lane('#80a0ac'), service: lane('#80b494'), express: lane('#d0a868') },
-    laneOpen: cell(LANE_W, DECK, (x, y) => { s.pen(iron); for (const q of [1, 24]) s.r(x + q, y, 1, DECK, '#8cacb4', 5).r(x + q + 1, y, 2, DECK, '#4c6470', 5); for (let j = 0; j < DECK; j += 16) s.r(x + 1, y + j, 26, 2, '#54707c', 6).line(x + 4, y + j + 15, x + 23, y + j + 2, '#3c5460', 4); }),
-    laneTop: cell(LANE_W, 14, (x, y) => { s.pen(iron).box(x, y + 6, LANE_W, 8, '#54707c', '#8cb0b8', '#24343e', 7).r(x + 11, y + 1, 6, 5, '#7a5c48', 6).pen({ flags: EXPOSED }).g(x + 12, y, 4, 2, TEAL, 1, BEACON); }),
-    sill: cell(LANE_W, 3, (x, y) => { s.pen({ flags: EXPOSED, gloss: 140, metal: 8 }).box(x, y, LANE_W, 3, '#587480', '#a0c4cc', '#24343e', 7); }),
+    // A spine: two tracks between three posts, with the bundled cables running down the middle.
+    lane: cell(BAY, DECK, (x, y) => { s.pen({ flags: INTERIOR, gloss: 120, metal: 6 }).grad(x, y, BAY, DECK, ['#0e1a24', '#14222e', '#1a2a36']); for (const o of [2, 25]) { for (let j = 0; j < DECK; j += 12) s.line(x + o, y + j, x + o + 20, y + j + 11, '#24384a', 1); for (const [q, c] of [[6, '#4c7a84'], [14, '#7a5c44']] as [number, string][]) s.r(x + o + q, y, 1, DECK, c, 3); }
+      for (const q of [0, 23, 46]) s.r(x + q, y, 1, DECK, '#80a0ac', 5).r(x + q + 1, y, 1, DECK, '#4a6472', 5); s.g(x + 23, y + 18, 2, 3, TEAL, .9); }),
+    laneOpen: cell(BAY, DECK, (x, y) => { s.pen(iron); for (const q of [0, 22, 45]) s.r(x + q, y, 1, DECK, '#8cacb4', 5).r(x + q + 1, y, 2, DECK, '#4c6470', 5); for (let j = 0; j < DECK; j += 16) s.r(x, y + j, BAY, 2, '#54707c', 6).line(x + 3, y + j + 15, x + 21, y + j + 2, '#3c5460', 4).line(x + 44, y + j + 15, x + 26, y + j + 2, '#3c5460', 4); }),
+    laneTop: cell(BAY, 14, (x, y) => { s.pen(iron).box(x, y + 6, BAY, 8, '#54707c', '#8cb0b8', '#24343e', 7); for (const q of [8, 31]) s.r(x + q, y + 1, 8, 5, '#7a5c48', 6).r(x + q, y + 1, 8, 1, '#ac8868', 7); s.pen({ flags: EXPOSED }).g(x + 22, y, 4, 2, TEAL, 1, BEACON); }),
+    sill: cell(BAY, 3, (x, y) => { s.pen({ flags: EXPOSED, gloss: 140, metal: 8 }).box(x, y, BAY, 3, '#587480', '#a0c4cc', '#24343e', 7); }),
+    stop: cell(5, 5, (x, y) => { s.pen({ flags: EXPOSED }).r(x, y, 5, 5, INK, 8).g(x + 1, y + 1, 3, 3, SODIUM, 1); }),
+    track: cell(2, DECK, (x, y) => { s.pen({ flags: EXPOSED }).g(x, y, 2, DECK, SODIUM, .7); }),
     roof: [
       cell(74, 34, (x, y, p) => { for (let k = 0; k < 74; k++) { const q = y + 1 + Math.abs(k - 30) * .16 + (Math.sin(k * .3) + 1) * .7; s.pen({ flags: EXPOSED, gloss: 100 }).r(x + k, q, 1, 7, k % 18 < 9 ? TARP[0][0] : TARP[0][1], 7 - k % 9 * .3).px(x + k, q + 7, TARP[0][2], 6); } for (const q of [3, 70]) s.r(x + q, y + 13, 2, 21, '#6a5a44', 5); s.box(x + 12, y + 22, 14, 12, '#a07c50', '#d0a874', '#5c462e', 5).box(x + 30, y + 26, 12, 8, '#7c8c90', '#a8bcbc', '#40505a', 5).g(x + 38, y + 14, 5, 4, CREAM, 1); p.lights.push(makeLamp(40, 19, 70, SODIUM, { k: 1.1 })); p.steam.push([36, 24]); }),
       cell(32, 38, (x, y) => { s.pen(iron).box(x + 2, y + 4, 28, 28, '#6a5a50', '#a08c78', '#3a302c', 6); for (let i = 0; i < 4; i++) s.r(x + 2 + i * 8, y + 4, 1, 28, '#4a3e38', 4); s.box(x, y, 32, 4, '#54706c', '#8cb0a8', '#2a3c3c', 7).line(x + 5, y + 32, x + 3, y + 37, '#5a6c74', 4).line(x + 26, y + 32, x + 28, y + 37, '#5a6c74', 4); }),
@@ -130,7 +153,15 @@ export function paintPieces(): Pieces {
     ],
     board: cell(82, 40, (x, y, p) => { const h = BOARD.length * 14 + 4; s.pen(iron); for (let i = 0; i < 4; i++) s.r(x + 6 + i * 22, y, 2, 40, '#3e545e', 3); s.box(x, y, 82, h, '#101c24', '#547078', '#080e14', 6); BOARD.forEach((l, i) => text(s, l, x + (82 - l.length * 8 + 2) / 2 | 0, y + 5 + i * 14, i ? TEAL : SODIUM, 1, 2, SIGN + 1)); for (const [q, c] of [[8, SODIUM], [24, TEAL]] as [number, string][]) p.lights.push(makeLamp(41, q, 110, c, { k: .75, seg: [29, 0], group: SIGN + 1, z: 24 })); }),
     signs: [[5, SODIUM, 2], [4, TEAL, 3]].map(([n, c, g]) => cell(24, (n as number) * 14 + 6, (x, y, p) => { const h = (n as number) * 14 + 6; s.pen({ flags: EXPOSED, gloss: 150, metal: 6 }).r(x, y + 8, 24, 2, '#3a4a54', 4).r(x, y + h - 10, 24, 2, '#3a4a54', 4).box(x + 3, y, 18, h, '#14202a', '#587078', '#0a1016', 7); for (let i = 0; i < (n as number); i++) glyph(s, x + 7, y + 4 + i * 14, c as string, R, 1, 2, SIGN + (g as number)); p.lights.push(makeLamp(12, h / 2, 120, c as string, { k: .95, seg: [0, h / 2 - 8], group: SIGN + (g as number), z: 22 })); })),
-    notice: cell(9, 7, (x, y) => { s.pen({ flags: INTERIOR }).box(x, y, 9, 7, '#2a2018', '#6a5034', '#140e0a', 8).g(x + 2, y + 2, 5, 1, SODIUM, 1).g(x + 2, y + 4, 3, 1, SODIUM, 1); }),
+    // The Lidbreaker in five stages, 144 x 96, standing on its spine.
+    crown: [0, 1, 2, 3, 4].map(n => cell(144, 96, (x, y, p) => { const { r, box, line, g } = { r: s.r.bind(s), box: s.box.bind(s), line: s.line.bind(s), g: s.g.bind(s) }, b = y + 96;
+      s.pen(iron); box(x + 8, b - 10, 128, 10, '#54707c', '#a0c4cc', '#24343e', 6); for (let i = 0; i < 8; i++) r(x + 14 + i * 16, b - 8, 3, 6, '#b0885c', 7);
+      const ribs = [0, 2, 4, 6, 8][n]; for (let i = 0; i < ribs; i++) { const side = i & 1 ? 1 : -1, k = i >> 1; for (let t = 0; t <= 40; t++) { const q = t / 40, X = x + 72 + side * (60 - k * 15) * (1 - q * q * .82), Yy = b - 10 - q * (58 + k * 6); r(X, Yy, 4 - (q * 2 | 0), 3, k & 1 ? '#6a7a84' : '#8a6448', 7).px(X, Yy, k & 1 ? '#c0d4dc' : '#d0a078', 8); } }
+      if (n < 4) for (const q of [4, 138]) { r(x + q, y + 14, 2, 82, '#7c6448', 5); for (let j = 20; j < 90; j += 14) line(x + q - 3, y + j, x + q + 5, y + j + 6, '#a08460', 6); }
+      if (n > 1) for (let j = 0; j < 3; j++) r(x + 40 - j * 3 + n * 2, b - 26 - j * 16, 64 + j * 6 - n * 4, 2, '#a0b4bc', 8);
+      if (n > 2) { box(x + 60, b - 74, 24, 64, '#3c4c58', '#8ca4ae', '#1c2830', 7); for (let k = 0; k < 7; k++) g(x + 65, b - 68 + k * 8, 14, 3, k & 1 ? '#ffd890' : '#ffb060', 1); p.lights.push(makeLamp(72, 52, 120, SODIUM, { k: 1.2, seg: [0, 22] })); }
+      if (n > 3) { for (let k = 0; k < 22; k++) { const w = 1 + k * .55; r(x + 72 - w, y + k, w * 2, 1, k % 5 < 2 ? '#e8d8a8' : '#b89858', 9); } for (const q of [22, 122]) g(x + q, b - 14, 4, 4, TEAL, 1, BEACON); p.lights.push(makeLamp(72, 12, 90, CREAM, { k: 1 })); } })),
+    banner: cell(46, 12, (x, y) => { s.pen({ flags: EXPOSED, gloss: 50 }).box(x, y, 46, 12, '#e0d4b8', '#fff4d8', '#9c8c6c', 7); for (let i = 0; i < 6; i++) glyph(s, x + 3 + i * 7, y + 3, '#a83c30', R, .5); }),
     art: s.finish(),
   };
 }

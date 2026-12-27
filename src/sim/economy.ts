@@ -1,228 +1,191 @@
-import { canReachFloor, departTenants, spawnTenants } from './agents';
-import { CATALOG, tracksSatisfaction } from './catalog';
-import { ticksToSeconds, tickOfDay } from './clock';
-import { TICKS_PER_DAY, TICKS_PER_HOUR } from './constants';
-import type { Facility, SimState } from './types';
+import { dayOf, hourOf, isHighWater, isMarketDay, weatherOn } from './clock';
+import { LANDING_X, SHIFT_TICKS, TICKS_PER_DAY } from './constants';
+import { depart, sendCrate, worstCause } from './people';
+import { dawnPromises } from './promises';
+import { distance } from './routes';
+import { isHome } from './spill';
+import { hallOf, householdOf, isPerson, newRecord, report } from './tower';
+import { SHAPE } from './tuning';
+import type { Agent, Module, PayReason, SimState } from './types';
 
-/** Economy and consequence events driven by the sim clock (GDD §5, §8).
- *  Everything here is called from tick() at day/quarter boundaries — never
- *  from the UI — so replay reproduces it exactly. Dollar amounts and
- *  thresholds come from state.tuning (tuning.ts); whether a kind *tracks*
- *  satisfaction stays a structural catalog property. */
+/** The accounts, the wear and the mood of the tower, all settled at dawn. */
 
-/** Can the unit's own tenants get to it from the street? A unit they can't
- *  reach earns nothing, sells to nobody, and attracts no new tenants. */
-export function unitReachable(state: SimState, f: Facility): boolean {
-  const role = CATALOG[f.kind].workerRole;
-  return role === null || canReachFloor(state, role, f.floor);
-}
-
-/** Quarterly money + tenancy consequences. Occupied units pay rent (negative
- *  rent = staff cost); vacant units bleed upkeep. Units nobody can reach pay
- *  nothing. Units that are unreachable or below the leave threshold for two
- *  consecutive quarters lose their tenants (GDD §5). */
-export function collectQuarterRent(state: SimState): void {
-  const t = state.tuning;
-  for (const f of state.facilities) {
-    const rent = t.facilities[f.kind].rentPerQuarter;
-    if (!tracksSatisfaction(CATALOG[f.kind])) {
-      state.cash += rent;
-      continue;
-    }
-    if (f.vacant) {
-      state.cash -= t.vacantUpkeepPerQuarter;
-      continue;
-    }
-    const reachable = unitReachable(state, f);
-    if (reachable) state.cash += rent;
-    if (!reachable || f.satisfaction < t.satLeaveBelow) {
-      f.lowSatQuarters++;
-      if (f.lowSatQuarters >= t.satLeaveQuarters) vacate(state, f);
-    } else {
-      f.lowSatQuarters = 0;
-    }
+/** What a home or workplace pays this dawn, and why it isn't more. */
+export function payOf(s: SimState, m: Module): { glim: number; why: PayReason } {
+  const full = s.tuning.modules[m.kind].pay;
+  if (full === 0) return { glim: 0, why: 'full' };
+  if (distance(s, false, 0, LANDING_X, m.floor, m.x) === Infinity) return { glim: 0, why: 'unreachable' };
+  if (isHome(m)) {
+    if (m.arrivesAt >= 0) return { glim: 0, why: 'empty' };
   }
+  const age = Math.min(1, (s.tick - m.builtTick) / TICKS_PER_DAY), lit = 1 - Math.min(1, m.darkTicks / TICKS_PER_DAY);
+  let glim = full * age * lit, why: PayReason = age < 1 ? 'new' : lit < 0.95 ? 'dark' : 'full';
+  if (!isHome(m)) {
+    const crew = SHAPE[m.kind].crew.reduce((a, b) => a + b, 0) * SHIFT_TICKS, share = Math.min(1, m.workTicks / (crew * 0.85) / Math.max(age, 0.01));
+    glim *= share;
+    if (share < 0.8) why = 'crew';
+  }
+  if (m.condition < 40) { glim /= 2; why = 'worn'; }
+  return { glim: Math.round(glim), why };
 }
 
-function vacate(state: SimState, f: Facility): void {
-  departTenants(state, f.id);
-  f.vacant = true;
-  f.vacantSinceTick = state.tick;
-  f.lowSatQuarters = 0;
-}
-
-/** Midnight sweep: vacant units re-let after a couple of days — fresh
- *  tenants, fresh benefit of the doubt. Units nobody can reach stay empty
- *  until a route exists. Condos re-let without a second sale
- *  (the resale is between owners; `sold` stays true). */
-export function reletVacancies(state: SimState): void {
-  for (const f of state.facilities) {
-    if (!f.vacant || state.tick - f.vacantSinceTick < state.tuning.reletDays * TICKS_PER_DAY) continue;
-    if (!unitReachable(state, f)) continue;
-    f.vacant = false;
-    f.satisfaction = state.tuning.satInitial;
-    spawnTenants(state, f);
+function collect(s: SimState): void {
+  for (const m of s.modules) {
+    const { glim, why } = payOf(s, m);
+    m.lastPaid = glim; m.lastWhy = why;
+    if (s.seized?.floor === m.floor) { m.lastPaid = 0; m.lastWhy = 'seized'; continue; }
+    s.cash += glim; s.today.income += glim;
+    if (isHome(m)) s.today.rent += glim; else s.today.work += glim;
+  }
+  s.cash -= s.today.gridBill;
+  if (s.advance > 0) { const due = Math.min(s.advance, s.tuning.advanceOwed / s.tuning.advanceDays); s.advance -= due; s.cash -= due; if (s.advance <= 0) report(s, 'repaid'); }
+  if (s.cash < 0 && !s.seized) {
+    // Meridian takes the best-paying deck until it is bought back. Never the end of the game.
+    const earned = new Map<number, number>();
+    for (const m of s.modules) if (m.floor > 0) earned.set(m.floor, (earned.get(m.floor) ?? 0) + m.lastPaid);
+    const floor = [...earned].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+    if (floor !== undefined) { s.seized = { floor, price: Math.ceil(-s.cash) + 100 }; s.cash = 0; report(s, 'seized', floor); }
   }
 }
 
-/** Midnight sweep: one-time-sale units (condos) placed during the previous
- *  day close their sale. Selling zeroes the unit's refundable cost — the
- *  developer's stake is recovered, so demolish-then-refund can't double-dip
- *  the sale price — and records the price, which demolishing pays back. A
- *  home nobody can reach waits for a route before it sells. */
-export function collectDailySales(state: SimState): void {
-  for (const f of state.facilities) {
-    const price = state.tuning.facilities[f.kind].salePrice;
-    if (price > 0 && !f.sold && unitReachable(state, f)) {
-      state.cash += price;
-      f.sold = true;
-      f.soldFor = price;
-      f.cost = 0;
-    }
+function wear(s: SimState): void {
+  const t = s.tuning, day = dayOf(s.tick) - 1, drips = weatherOn(s.seed, day) === 'drips';
+  const top = new Map<number, number>(); // highest module over each bay, for drips from the Lid
+  for (const m of s.modules) if (m.kind !== 'crown') for (let b = m.x; b < m.x + SHAPE[m.kind].width; b++) top.set(b, Math.max(top.get(b) ?? 0, m.floor));
+  for (const m of s.modules) {
+    if (m.kind === 'hall' || m.kind === 'crown') continue;
+    const wet = drips && top.get(m.x) === m.floor ? 2 : 1;
+    m.condition = Math.max(0, m.condition - t.wearPerDay * wet);
+  }
+  // Each crewed stall mends the worst modules within three decks.
+  for (const stall of s.modules) {
+    if (stall.kind !== 'stall') continue;
+    let work = t.stallMends * Math.min(1, stall.workTicks / (3 * SHIFT_TICKS * 0.7));
+    const near = s.modules.filter((m) => Math.abs(m.floor - stall.floor) <= 3 && m.condition < 100 && m.kind !== 'crown').sort((a, b) => a.condition - b.condition || a.id - b.id);
+    for (const m of near) { if (work <= 0) break; const fix = Math.min(work, 100 - m.condition); m.condition += fix; work -= fix; }
+  }
+  for (const m of s.modules) if (m.condition < t.leakBelow && m.condition + t.wearPerDay >= t.leakBelow) report(s, 'worn', m.id);
+}
+
+/** Parts leave the hall: up to the crown when it is being built, else to market. */
+export function moveParts(s: SimState): void {
+  const crown = s.modules.find((m) => m.kind === 'crown'), hall = hallOf(s);
+  if (!crown || crown.parts >= s.tuning.crownParts || s.parts < 1) return;
+  const coming = s.agents.filter((a) => !a.gone && a.crate && a.place === crown.id).length;
+  if (coming >= 8 || crown.parts + coming >= s.tuning.crownParts) return;
+  s.parts--;
+  sendCrate(s, 0, hall.x + 0.7, crown);
+}
+function sellParts(s: SimState): void {
+  const spare = Math.max(0, s.parts - s.reserve);
+  if (spare === 0 || s.modules.some((m) => m.kind === 'crown')) return;
+  const glim = spare * s.tuning.partPrice * (isMarketDay(dayOf(s.tick) - 1) ? 2 : 1);
+  s.parts -= spare; s.cash += glim; s.today.goods += glim; s.today.income += glim;
+}
+/** Fabricators finish crates through the day while crewed (called hourly). */
+export function makeParts(s: SimState, hours: number): void {
+  const crown = s.modules.find((m) => m.kind === 'crown' && m.parts < s.tuning.crownParts);
+  for (const m of s.modules) {
+    if (m.kind !== 'fabricator' || !m.open || m.dark) continue;
+    m.making += (s.tuning.partsPerDay * hours * (s.charter.clause === 'ownBoats' ? 1.5 : 1)) / 16; // two eight-hour shifts
+    while (m.making >= 1) { m.making--; sendCrate(s, m.floor, m.x + 1.5, crown && distance(s, true, m.floor, m.x, crown.floor, crown.x) < Infinity ? crown : hallOf(s)); }
   }
 }
 
-/** Midnight sweep: units' rolling satisfaction chases (100 − avg tenant peak
- *  stress of the day just ended), then the per-day stress bookkeeping resets.
- *  Peak (not average) stress is what tenants remember: a brutal morning queue
- *  shouldn't be laundered by a calm afternoon at the desk (GDD §5). A unit its
- *  tenants can't get to at all pulls toward 0, weekends included. */
-export function updateDailySatisfaction(state: SimState): void {
-  const sum = new Map<number, { total: number; n: number }>();
-  for (const a of state.agents) {
-    if (a.homeFacilityId < 0) continue;
-    const e = sum.get(a.homeFacilityId);
-    if (e) {
-      e.total += a.peakStressToday;
-      e.n++;
-    } else {
-      sum.set(a.homeFacilityId, { total: a.peakStressToday, n: 1 });
-    }
+function mood(s: SimState): void {
+  const t = s.tuning;
+  const people = s.agents.filter(isPerson);
+  s.today.people = people.length;
+  s.today.patience = people.length > 0 ? people.reduce((n, a) => n + a.patience, 0) / people.length : 100;
+  for (let c = 0; c < s.trust.length; c++) {
+    const own = people.filter((a) => a.community === c);
+    if (own.length > 0) s.trust[c] += (own.reduce((n, a) => n + a.patience, 0) / own.length - s.trust[c]) * t.trustPull;
   }
-  for (const f of state.facilities) {
-    if (!tracksSatisfaction(CATALOG[f.kind]) || f.vacant) continue;
-    const e = sum.get(f.id);
-    const avgPeak = !unitReachable(state, f) ? 100 : e ? e.total / e.n : 0;
-    f.satisfaction += state.tuning.satDailyAlpha * (100 - avgPeak - f.satisfaction);
-    f.satisfaction = Math.max(0, Math.min(100, f.satisfaction));
+  // Households leave when their community has given up on you, or when home is unbearable.
+  let gone = 0;
+  for (const m of s.modules) {
+    if (!isHome(m) || m.arrivesAt >= 0) continue;
+    const house = householdOf(s, m);
+    if (house.length === 0) { m.arrivesAt = s.tick + TICKS_PER_DAY; continue; }
+    const low = house.reduce((n, a) => n + a.patience, 0) / house.length < 15;
+    m.unhappyDawns = low ? m.unhappyDawns + 1 : 0;
+    if (m.unhappyDawns < 2 && !(s.trust[house[0].community] < t.leaveBelow && gone < 2)) continue;
+    gone++;
+    report(s, 'left', m.id, worstOf(house), String(m.floor));
+    for (const a of house) depart(s, a);
+    m.arrivesAt = s.tick + TICKS_PER_DAY;
+    s.trust[house[0].community] = Math.max(0, s.trust[house[0].community] - 2);
   }
-  for (const a of state.agents) {
-    a.peakStressToday = a.stress;
-    a.stressWaitToday = 0;
-    a.stressNoiseToday = 0;
-    a.stressClimbToday = 0;
-    a.stressStrandedToday = 0;
-    a.worstWaitTicks = 0;
-    a.worstWaitShaftId = -1;
-    a.worstWaitFloor = -1;
-    a.worstWaitTod = -1;
+  // Commuters who can't bear it take another boat. Their job is filled again within the hour.
+  for (const a of people) if (!a.gone && a.home < 0 && a.patience < 8 && a.act === 'away') a.gone = true;
+}
+/** The cause that hurt a group most today. */
+export function worstOf(group: Agent[]): number {
+  const sum = new Map<number, number>();
+  for (const a of group) { const c = worstCause(a); if (c >= 0) sum.set(c, (sum.get(c) ?? 0) + a.lost[c]); }
+  return [...sum].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? -1;
+}
+
+function sitIns(s: SimState): void {
+  s.sitin = null;
+  for (const a of s.agents) if (a.goal === 'sitin') a.goal = 'none';
+  const c = s.trust.findIndex((v) => v < s.tuning.sitinBelow);
+  if (c < 0) return;
+  const angry = s.agents.filter((a) => isPerson(a) && a.home >= 0 && a.community === c && a.act === 'stay').sort((a, b) => a.patience - b.patience || a.id - b.id).slice(0, 8);
+  if (angry.length < 3) return;
+  const cause = worstOf(angry), floor = angry[0].floor;
+  s.sitin = { community: c, floor, cause };
+  for (const a of angry) if (a.floor === floor) a.goal = 'sitin';
+  report(s, 'sitin', c, floor, String(cause));
+}
+
+function party(s: SimState): void {
+  s.party = null;
+  if (dayOf(s.tick) < 4 || s.sitin) return;
+  for (let f = 1; f < s.plates.length; f++) {
+    const here = s.agents.filter((a) => isPerson(a) && a.home >= 0 && s.modules.find((m) => m.id === a.home)?.floor === f);
+    if (here.length < 8 || here.reduce((n, a) => n + a.patience, 0) / here.length < 82) continue;
+    if ((dayOf(s.tick) + f) % 5 !== 0) continue;
+    s.party = { floor: f, answer: 'ask' };
+    report(s, 'party', f);
+    return;
   }
 }
 
-/** Star ladder progression (GDD §6): population 300 reaches 2★. Monotonic —
- *  a shrinking tower keeps its rating. Population = everyone who currently
- *  calls the tower home or workplace. */
-export function updateStar(state: SimState): number {
-  let pop = 0;
-  for (const a of state.agents) {
-    if (a.homeFacilityId >= 0) pop++;
+function highWater(s: SimState): void {
+  const was = s.water.high, now = isHighWater(dayOf(s.tick));
+  if (now === was) return;
+  s.water.high = now;
+  if (now) { report(s, 'highwater', s.water.plan === 'run' ? 1 : 0); return; }
+  if (s.water.plan === 'run') {
+    for (const m of s.modules) if (m.floor === 0 && m.kind !== 'hall') m.condition = Math.max(0, m.condition - s.tuning.floodWear * (0.6 + 0.4 * s.intensity));
+    s.parts += 6; // scrap the water left behind
   }
-  if (state.star < 2 && pop >= state.tuning.star2Pop) state.star = 2;
-  return pop;
+  report(s, 'receded', s.water.plan === 'run' ? 1 : 0);
+  s.water.plan = 'shutter';
 }
 
-/** The Inspector's raison d'être (GDD §5): a unit's complaints, ranked by
- *  how much stress each cause inflicted today, every one pinned to a place —
- *  a shaft for waits, the loudest adjacent emitter for noise — so the UI can
- *  deep-link straight to the culprit. Empty when the tenants have nothing to
- *  grumble about (less than a stress point per cause). */
-export interface UnitComplaint {
-  cause: 'no route' | 'elevator waits' | 'noise' | 'stair climbs';
-  /** Today's total stress points this cause inflicted on the unit's tenants. */
-  magnitude: number;
-  /** Worst single wait backing an elevator complaint, in real seconds at 1×. */
-  waitSec?: number;
-  shaftId?: number;
-  /** Where the wait happened, or the floor people are stuck on. */
-  floor?: number;
-  bucket?: 'mornings' | 'midday' | 'evenings';
-  /** Noise complaints: the loudest emitter in range (deep-link target). */
-  emitterFacilityId?: number;
+/** Dawn pays the accounts, then judges the day (order matters for replays). */
+export function dawn(s: SimState): void {
+  sellParts(s);
+  collect(s);
+  s.today.trust = [...s.trust];
+  mood(s);
+  dawnPromises(s);
+  s.today.trust = [...s.trust];
+  s.history.push(s.today);
+  if (s.history.length > 30) s.history.shift();
+  wear(s);
+  sitIns(s);
+  party(s);
+  // The game notices ordinary people too (GDD §5.4).
+  const regular = s.agents.find((a) => isPerson(a) && !a.regular && a.cast < 0 && dayOf(s.tick) - a.since >= 20);
+  if (regular) { regular.regular = true; report(s, 'regular', regular.id); }
+  for (const m of s.modules) { m.darkTicks = 0; m.workTicks = 0; m.visits = 0; m.turnedAway = 0; m.takings = 0; }
+  for (const l of s.lines) { l.spent = 0; l.returned = 0; l.boarded = 0; l.waited = 0; l.waitByHour.fill(0); l.boardedByHour.fill(0); }
+  for (const a of s.agents) if (!a.gone) { a.lost.fill(0); a.blame.fill(-1); }
+  s.worst = [];
+  s.today = newRecord(dayOf(s.tick));
+  highWater(s);
 }
-
-export function unitComplaints(state: SimState, facilityId: number): UnitComplaint[] {
-  let wait = 0;
-  let noise = 0;
-  let climb = 0;
-  let stranded = 0;
-  let strandedFloor = 0;
-  let worst: { ticks: number; shaftId: number; floor: number; tod: number } | null = null;
-  for (const a of state.agents) {
-    if (a.homeFacilityId !== facilityId) continue;
-    wait += a.stressWaitToday;
-    noise += a.stressNoiseToday;
-    climb += a.stressClimbToday;
-    stranded += a.stressStrandedToday;
-    if (a.stressStrandedToday > 0 && a.activity === 'walking') strandedFloor = a.floor;
-    if (a.worstWaitTod >= 0 && (worst === null || a.worstWaitTicks > worst.ticks)) {
-      worst = { ticks: a.worstWaitTicks, shaftId: a.worstWaitShaftId, floor: a.worstWaitFloor, tod: a.worstWaitTod };
-    }
-    // A tenant stuck in a queue right now is evidence too — in a starved
-    // tower nobody may have *completed* a wait yet.
-    if (a.activity === 'queuing' && (worst === null || a.waitTicks > worst.ticks)) {
-      worst = { ticks: a.waitTicks, shaftId: a.shaftId, floor: a.floor, tod: tickOfDay(state.tick) };
-    }
-  }
-
-  const out: UnitComplaint[] = [];
-  // A cut-off unit always says so, even overnight or once its tenants have gone.
-  const unit = state.facilities.find((f) => f.id === facilityId);
-  const cutOff = unit !== undefined && !unitReachable(state, unit);
-  if (stranded >= 1 || cutOff) {
-    out.push({ cause: 'no route', magnitude: Math.max(1, stranded), floor: strandedFloor });
-  }
-  if (wait >= 1 && worst) {
-    const h = worst.tod / TICKS_PER_HOUR;
-    out.push({
-      cause: 'elevator waits',
-      magnitude: wait,
-      waitSec: Math.round(ticksToSeconds(worst.ticks)),
-      shaftId: worst.shaftId,
-      floor: worst.floor,
-      bucket: h < 11 ? 'mornings' : h < 15 ? 'midday' : 'evenings',
-    });
-  }
-  if (noise >= 1) {
-    out.push({ cause: 'noise', magnitude: noise, emitterFacilityId: loudestEmitterNear(state, facilityId) });
-  }
-  if (climb >= 1) {
-    out.push({ cause: 'stair climbs', magnitude: climb });
-  }
-  out.sort((a, b) => b.magnitude - a.magnitude);
-  return out;
-}
-
-/** Dominant complaint, if any (convenience over unitComplaints). */
-export function unitComplaint(state: SimState, facilityId: number): UnitComplaint | null {
-  return unitComplaints(state, facilityId)[0] ?? null;
-}
-
-/** The loudest noise emitter within the adjacency radius of a unit —
- *  mirrors recomputeNoise's rule (±1 floor, small horizontal gap). */
-function loudestEmitterNear(state: SimState, facilityId: number): number | undefined {
-  const f = state.facilities.find((x) => x.id === facilityId);
-  if (!f) return undefined;
-  let best: number | undefined;
-  let bestNoise = 0;
-  for (const e of state.facilities) {
-    const emitted = state.tuning.facilities[e.kind].noise;
-    if (emitted <= bestNoise || Math.abs(e.floor - f.floor) > 1) continue;
-    const gap =
-      e.x >= f.x + f.width ? e.x - (f.x + f.width) : f.x >= e.x + e.width ? f.x - (e.x + e.width) : 0;
-    if (gap <= state.tuning.noiseRadiusTiles) {
-      best = e.id;
-      bestNoise = emitted;
-    }
-  }
-  return best;
-}
+export const isNight = (tick: number): boolean => { const h = hourOf(tick); return h >= 21 || h < 5; };
