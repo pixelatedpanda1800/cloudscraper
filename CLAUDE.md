@@ -17,12 +17,16 @@ See **`docs/project-plan.md`** — it is updated with every commit and always re
 1. **Determinism is sacred.** All sim state is plain JSON data in `SimState`. No `Math.random()`, no `Date`, no wall-clock anywhere in `src/sim/` — randomness via seeded `rng.ts` (`nextFloat`) or order-independent `hashJitter` for per-agent daily values. Fixed iteration order (agents then shafts, by index). The determinism tests (`tests/determinism.test.ts`) must always pass; if a change breaks replay identity, the change is wrong.
 2. **All mutations from outside the tick loop go through `applyAction`** (`src/sim/actions.ts`) and get recorded in an action log. Snapshot + action-log replay is the future server-save mechanism (GDD §12) — `runWithLog` proves it.
 3. **One timebase:** 20 ticks/sec at 1×; 1 sim-day = 7200 ticks (`constants.ts`). 1 tick = 0.05 real seconds at 1×. Sim speed multipliers change tick *rate*, never tick *size*.
-4. **Sim and render stay separated.** `src/sim/` must never import from `src/render/` or touch the DOM — it will move into a Web Worker (M2) and run on the server for validation (M3).
+4. **Sim and render stay separated.** `src/sim/` must never import from `src/render/` or touch the DOM — it runs in a Web Worker today and will run on the server for validation later. The page never holds `SimState`: it sends actions and draws snapshots (`src/worker/protocol.ts`).
 
 ## Layout
 
 - `src/sim/` — engine: `sim.ts` (tick/run/runWithLog, public API), `agents.ts` (schedules, movement, stress, route planning), `elevator.ts` (SCAN control, multi-car shafts, boarding), `actions.ts`, `tower.ts` (scenario builder), `catalog.ts` (per-facility structural data + default numbers), `tuning.ts` (runtime gameplay tunables — schema, defaults, validation), `economy.ts` (clock-driven income events), `hash.ts` (FNV state hash for replay checks), `clock.ts`, `rng.ts`, `constants.ts`, `types.ts`
-- `src/render/renderer.ts` — Canvas2D pixel-art view (per-kind facades, stairs, elevator cars, agent sprites) + hit-testing; `src/main.ts` — harness, HUD, inspector panel, admin tuning panel
+- `src/sim/scenarios.ts` — starting towers (Pier Nine with about 200 people, and a 1,080-person test tower) and the walking and lift pace the view uses
+- `src/worker/` — `simHost.ts` owns the simulation, real-time pacing, action log and saves (no browser calls, so tests drive it directly); `simWorker.ts` is its worker shell; `snapshot.ts` and `inspect.ts` turn state into read-only data for the page; `protocol.ts` lists every message
+- `src/view/` — the three.js picture: `gfx.ts` (sprites, lights, weather, glow), `city.ts` (skyline, neighbours, pier), `modules.ts` (one sheet with every buildable piece), `cast.ts` (people and props), `crowd.ts` (draws people and cabs from snapshots), `structure.ts` (pure shape rules), `view.ts` (camera, picking, layers), `layout.ts` (tiles to pixels). Open the page with `#still` to draw frames by hand in browser tests
+- `src/ui/`, `src/main.ts` — panels, input and the draw loop; `src/names.ts` — every name the player reads
+- `look-test/` — the approved art direction as a standalone page, kept for comparison. The game's own drawing code is in `src/view/`
 - `tests/` — Vitest; `scripts/bench.ts` — perf check (~110k ticks/sec on 1,008 agents; keep ≥100k)
 
 ## Commands

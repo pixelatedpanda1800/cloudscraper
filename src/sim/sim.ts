@@ -12,7 +12,7 @@ import { applyAction } from './actions';
 import type { LoggedAction } from './actions';
 import type { SimState } from './types';
 
-export { buildScenario, facilityById } from './tower';
+export { buildScenario, facilityById, shaftById, stairById } from './tower';
 export { hashState } from './hash';
 export { clockOf } from './clock';
 export { unitComplaint, unitComplaints, updateStar } from './economy';

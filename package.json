@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "CloudScraper — M0 deterministic simulation core + debug renderer",
+  "description": "Rise from the Sump: an original cyberpunk tower management game for the browser",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -11,9 +11,13 @@
     "sim:bench": "tsx scripts/bench.ts"
   },
   "devDependencies": {
+    "@types/three": "0.186.0",
+    "tsx": "^4.19.0",
     "typescript": "^5.5.0",
     "vite": "^5.4.0",
-    "vitest": "^2.1.0",
-    "tsx": "^4.19.0"
+    "vitest": "^2.1.0"
+  },
+  "dependencies": {
+    "three": "0.186.0"
   }
 }

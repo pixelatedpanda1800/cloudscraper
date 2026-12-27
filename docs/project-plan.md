@@ -2,7 +2,7 @@
 
 > **Living document — update with every commit.** After each commit: check off completed work, adjust the remaining-work list, and record any new decisions in the log below. This is the first thing to read in a new session to know where the project stands. The full spec is [game-design-document.md](game-design-document.md). The earlier spec is in [archive/](archive/game-design-document-v1.1.md).
 
-**Last updated:** 2026-12-27 (new version 1 design and working title approved)
+**Last updated:** 2026-12-27 (simulation connected to the three.js view)
 
 ---
 
@@ -11,9 +11,9 @@
 The version 1 design in the [design document](game-design-document.md) is approved: an original cyberpunk tower game called **Rise from the Sump** (working title), drawn with three.js. Steps, from GDD §14:
 
 - [x] Rewrite the design document
-- [ ] **1. Look test:** one lit three.js scene with six decks, one line, 200 people and rain, at 60 frames a second
+- [x] **1. Look test:** one lit three.js scene with six decks, one line, 200 people and rain, at 60 frames a second
 - [x] **2. Solid simulation:** fix the review's bugs, each with a test (floating rooms move to step 4 with spines, venue seats and staffing to step 4 with modules)
-- [ ] **3. Connect:** simulation in a worker, new renderer, zoom and pan
+- [x] **3. Connect:** simulation in a worker, new renderer, zoom and pan
 - [ ] **4. Sump:** empty pier, spines, lines, first modules, patience, trust, promises, Charter 1, sound, menus
 - [ ] **5. Rainbelt:** water, weight and return at scale, storms, Charter 2
 - [ ] **6. Drift and Clear:** remaining modules, events, clauses, the Long Night
@@ -54,6 +54,7 @@ The version 1 design in the [design document](game-design-document.md) is approv
 
 One line per commit (newest first), so a new session can trace how we got here. New entries are dated, not hashed — an entry ships inside the commit it describes, so it can't know its own hash (`git log` has them).
 
+- 2026-12-27 — Roadmap step 3, Connect. The simulation runs in a web worker and the three.js view draws it: every person, line, cab, room and ramp on screen is the live game. Zoom, pan, building, removing, inspecting with links to causes, route overlay, tuning, saving and speeds all work in the new view, and the 2D canvas renderer is gone. The light follows the game's clock, and rooms glow when people are in them. New starting tower on Pier Nine with 199 people, plus the 1,080-person test tower. Everything on screen uses this game's own names. In software rendering a frame costs about 10% more than the look test at the same size. 107 tests (21 new)
 - 2026-12-27 — Removed personal details from every file. The repository stays public by choice, so none belong in files or commit messages (rule added to CLAUDE.md).
 - 2026-12-27 — Look test source added in `look-test/`: a standalone three.js scene of Pier Nine for judging the art direction and frame rate. It uses a stand-in crowd, not the game's simulation (see `look-test/README.md`).
 - 2026-12-27 — Simulation bug fixes from the December review, each with a test (`tests/bugfixes.test.ts`). Rooms nobody can reach earn no rent, can't be sold or re-let, complain "no route", and lose their tenants after two quarters; stranded people gain stress like people in a queue and go home when their shift ends. Demolishing a sold home costs its sale price as a rehousing payment. Elevators stop only for calls in their direction of travel and never open for nobody (about 1 opening in 5 before); average waits in the default tower fell from 10.9s to 7.7s. Express cars no longer carry people away from their destination. All waits show real seconds at 1×. The save check covers every field, the game also saves when the tab is hidden, and former tenants' slots are reused so saves stop growing. SAVE_VERSION → 6 (older saves won't load). 86 tests
@@ -82,6 +83,10 @@ One line per commit (newest first), so a new session can trace how we got here. 
 - 2026-12-27 — Working title is **Rise from the Sump**; CloudScraper is dropped because a tower-building game called Cloudscrapers launched on Steam in September 2026. No trademark or domain check has been done for the new title.
 - 2026-12-27 — Version 1 design approved. It replaces the star ladder, population gates, elevator types, sky lobbies, room list, quarterly rent and events. See GDD §16 and §17.
 - 2026-12-27 — three.js replaces PixiJS.
+- 2026-12-27 — The look test's art direction is approved, and it holds 60 frames a second with 200 people.
+- 2026-12-27 — A bay is 8 simulation tiles, so a tile is 6 pixels. New towers walk at 1 bay a second and lifts climb 3 decks a second (`VISIBLE_PACE`), because the engine defaults were too fast to watch. The defaults themselves are unchanged.
+- 2026-12-27 — Interim until step 4: the prototype's room kinds keep their rules but are shown as this world's places (workshop, capsule lofts, noodle counter, guest berth, wash house, warden post). Weather is only a picture so far; it does not affect play.
+- 2026-12-27 — The view never changes the simulation. A hidden tab saves and stands still.
 - 2026-12-27 — Interim rule for homes until daily payments arrive (design doc §8.1): the one-time sale stays, and demolishing a sold home pays the full sale price back. The design's "10 days' rent" can't apply yet because homes pay no rent. Floating rooms and venue seats/staffing from the review are left to the spine and module work in the new design.
 
 **July 2026 (superseded where they conflict):**

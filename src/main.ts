@@ -1,659 +1,381 @@
-import {
-  applyAction,
-  buildScenario,
-  diffFromDefaults,
-  facilityById,
-  tick,
-  unitComplaints,
-  validateTuningPatch,
-  FACILITY_KINDS,
-  FACILITY_TUNING_FIELDS,
-  TUNING_FIELDS,
-} from './sim/sim';
-import type { Action, LoggedAction, TuningPatch } from './sim/sim';
-import { dayOf, ticksToSeconds } from './sim/clock';
-import { loadNewest, saveLocal } from './persist';
-import { CATALOG, tracksSatisfaction } from './sim/catalog';
-import {
-  LOT_WIDTH,
-  STAIR_WIDTH,
-  TICKS_PER_SECOND,
-  TICKS_PER_HOUR,
-  TICKS_PER_MINUTE,
-} from './sim/constants';
-import {
-  canvasToFloor,
-  canvasToTileX,
-  hudStats,
-  pickAgent,
-  pickFacility,
-  pickShaft,
-  pickStair,
-  render,
-  sizeCanvas,
-  type Selection,
-} from './render/renderer';
+import './ui/style.css';
+import { CONCOURSE_NAME, LIFT_NAMES, MODULE_NAMES, deck, glim } from './names';
+import { CATALOG } from './sim/catalog';
+import { LOT_WIDTH, STAIR_WIDTH, TICKS_PER_SECOND } from './sim/constants';
+import type { Action, Tuning } from './sim/sim';
+import type { ScenarioName } from './sim/scenarios';
+import type { FacilityKind, ShaftType } from './sim/types';
+import { $, choice, el, press } from './ui/dom';
+import { renderTuning, savedTuning } from './ui/tuningPanel';
+import { SHAFT_TILES, isClear, type Footprint } from './view/structure';
+import { TITLE } from './view/title';
+import { TowerView, type Spot, type Weather } from './view/view';
+import type { FromSim, Hud, InspectorView, Selection, Structure, ToSim } from './worker/protocol';
 
-/** M0 debug harness. Fixed-timestep accumulator drives the deterministic sim;
- *  rendering happens at display rate. Sim logic never touches wall-clock time.
- *  All build edits go through applyAction and are recorded in actionLog —
- *  the same snapshot+log model the server saves will use (GDD §12). */
+/** The page: input, panels and the draw loop. The simulation lives in a worker;
+ *  everything the player changes is sent there as an action. */
 
-/** Playtest tuning overrides saved from the admin panel — applied to every
- *  NEW game. Loaded games carry their own tuning inside the snapshot. */
-const TUNING_DEFAULTS_KEY = 'cloudscraper-tuning-defaults';
-function loadSavedTuningDefaults(): TuningPatch | undefined {
-  try {
-    const raw = localStorage.getItem(TUNING_DEFAULTS_KEY);
-    if (!raw) return undefined;
-    const patch = JSON.parse(raw) as TuningPatch;
-    return validateTuningPatch(patch) === null ? patch : undefined;
-  } catch {
-    return undefined;
+document.title = $('title').textContent = TITLE;
+const canvas = $<HTMLCanvasElement>('view');
+
+function fail(text: string, cause?: unknown): never {
+  $('load').hidden = true;
+  $('fail').hidden = false;
+  $('fail').textContent = text;
+  throw cause ?? new Error(text);
+}
+
+let view: TowerView;
+try {
+  view = new TowerView(canvas);
+} catch (e) {
+  fail('This browser could not start WebGL 2, which the game needs.', e);
+}
+
+// ---------- The simulation worker ----------
+const worker = new Worker(new URL('./worker/simWorker.ts', import.meta.url), { type: 'module' });
+const send = (msg: ToSim): void => worker.postMessage(msg);
+worker.onerror = () => { if (!structure) fail('The simulation could not start in this browser.'); };
+
+let structure: Structure | null = null;
+let hud: Hud | null = null;
+let selection: Selection | null = null;
+let nextRequest = 0;
+let fresh = false; // frame the whole tower when the next one arrives
+const refusals = new Map<number, string>(); // what to say if the simulation refuses
+
+worker.onmessage = ({ data }: MessageEvent<FromSim>) => {
+  switch (data.type) {
+    case 'structure': {
+      structure = data.structure;
+      view.setStructure(structure);
+      if (fresh) { fresh = false; view.home(); }
+      refreshBuild();
+      if (!$('tuning').hidden) openTuning(structure.tuning);
+      break;
+    }
+    case 'snapshot':
+      hud = data.snapshot.hud;
+      view.setSnapshot(data.snapshot, performance.now());
+      $('load').hidden = true;
+      break;
+    case 'inspect':
+      if (selection) renderInspector(data.view);
+      if (!data.view) select(null);
+      break;
+    case 'result': {
+      const why = refusals.get(data.requestId);
+      refusals.delete(data.requestId);
+      if (!data.ok && why) note(why);
+      break;
+    }
+    case 'note':
+      note(data.text);
+      break;
+  }
+};
+
+function act(action: Action, refusal = 'That is not possible right now.'): void {
+  const requestId = ++nextRequest;
+  refusals.set(requestId, refusal);
+  send({ type: 'action', requestId, action });
+}
+
+let noteTimer = 0;
+function note(text: string): void {
+  $('note').textContent = text;
+  clearTimeout(noteTimer);
+  noteTimer = window.setTimeout(() => { $('note').textContent = ''; }, 4000);
+}
+
+// ---------- Build tools ----------
+type Tool = FacilityKind | ShaftType | 'ramp' | 'remove';
+interface ToolInfo { name: string; cost: (t: Tuning) => number; hint: string }
+const LIFT_TYPES: ShaftType[] = ['standard', 'service', 'express'];
+const isLift = (t: Tool): t is ShaftType => (LIFT_TYPES as Tool[]).includes(t);
+const TOOLS = new Map<Tool, ToolInfo>();
+for (const def of Object.values(CATALOG)) {
+  if (def.buildable) TOOLS.set(def.kind, { name: MODULE_NAMES[def.kind], cost: (t) => t.facilities[def.kind].cost, hint: 'Click an empty stretch of deck to place it.' });
+}
+TOOLS.set('standard', { name: LIFT_NAMES.standard, cost: (t) => t.shaftCost, hint: 'Click where the lift should stand. It serves every deck between two halls.' });
+TOOLS.set('service', { name: LIFT_NAMES.service, cost: (t) => t.shaftCostService, hint: 'Click where the crew lift should stand. Only crew and wash house staff ride it.' });
+TOOLS.set('express', { name: LIFT_NAMES.express, cost: (t) => t.shaftCostExpress, hint: 'Click where the through lift should stand. It stops only at the pier hall and concourses.' });
+TOOLS.set('lobby', { name: CONCOURSE_NAME, cost: (t) => t.skyLobbyCost, hint: '' });
+TOOLS.set('ramp', { name: 'Ramp', cost: (t) => t.stairCost, hint: 'Click the lower of the two decks the ramp should join.' });
+TOOLS.set('remove', { name: 'Remove', cost: () => 0, hint: 'Click a room or ramp to remove it. Lifts are removed from their own panel.' });
+
+let tool: Tool | null = null;
+const toolButtons = new Map<Tool, { button: HTMLButtonElement; price: HTMLElement }>();
+for (const [id, info] of TOOLS) {
+  const price = el('small');
+  const button = el('button', { type: 'button', onclick: () => setTool(tool === id ? null : id) }, info.name, price);
+  toolButtons.set(id, { button, price });
+  $('build').append(button);
+}
+const buildHint = el('p');
+$('build').append(buildHint);
+
+function setTool(next: Tool | null): void {
+  tool = next;
+  for (const [id, { button }] of toolButtons) press(button, id === tool);
+  canvas.classList.toggle('building', tool !== null);
+  const every = structure?.tuning.skyLobbyInterval ?? 0;
+  buildHint.textContent = tool === null ? '' : tool === 'lobby' ? `Click an empty deck ${every + 1}, ${every * 2 + 1} or another step of ${every}. It needs the whole deck.` : TOOLS.get(tool)!.hint;
+}
+
+const locked = (t: Tool): boolean => hud !== null && t in CATALOG && CATALOG[t as FacilityKind].minStar > hud.star;
+function refreshBuild(): void {
+  if (!structure || !hud) return;
+  for (const [id, { button, price }] of toolButtons) {
+    const cost = TOOLS.get(id)!.cost(structure.tuning), shut = locked(id);
+    button.disabled = shut || cost > hud.cash;
+    price.textContent = shut ? `${structure.tuning.star2Pop} people` : cost > 0 ? `${cost.toLocaleString('en-US')}` : '';
+    if (button.disabled && tool === id) setTool(null);
   }
 }
 
-// 20 office floors × 9 offices × 6 workers = 1,080 agents (≈ the M0 exit load),
-// and 21 floors tall so a sky lobby fits at floor 15 — enough to exercise
-// lobby zones and express elevators (GDD §7).
-const SCENARIO = {
-  seed: 20260706,
-  officeFloors: 20,
-  shafts: 6,
-  carsPerShaft: 3,
-  officesPerFloor: 9,
-} as const;
-
-let state = buildScenario({ ...SCENARIO, tuning: loadSavedTuningDefaults() });
-
-const actionLog: LoggedAction[] = [];
-function doAction(action: Action): void {
-  if (applyAction(state, action)) actionLog.push({ tick: state.tick, action });
+/** Which tiles and decks the current tool would cover at this spot. */
+function footprint(at: Spot): Footprint | null {
+  if (!structure || tool === null || tool === 'remove') return null;
+  const place = (width: number) => Math.max(0, Math.min(LOT_WIDTH - width, Math.round(at.tile - width / 2)));
+  if (isLift(tool)) {
+    const halls = [0, ...structure.facilities.filter((f) => f.kind === 'lobby' && f.floor > 0).map((f) => f.floor)].sort((a, b) => a - b);
+    const top = structure.floors - 1, reach = tool === 'service' ? structure.tuning.maxServiceSpan : structure.tuning.maxStandardSpan;
+    const low = tool === 'express' ? 0 : Math.max(...halls.filter((h) => h <= Math.max(0, at.floor)));
+    const high = tool === 'express' ? top : Math.min(top, low + reach, ...halls.filter((h) => h > low));
+    return { low, high, x: place(SHAFT_TILES), width: SHAFT_TILES, overDecks: true };
+  }
+  if (tool === 'ramp') return { low: at.floor, high: at.floor + 1, x: place(STAIR_WIDTH), width: STAIR_WIDTH, overDecks: true };
+  if (tool === 'lobby') return { low: at.floor, high: at.floor, x: 0, width: LOT_WIDTH, overDecks: false };
+  return { low: at.floor, high: at.floor, x: place(CATALOG[tool].width), width: CATALOG[tool].width, overDecks: false };
+}
+function allowed(p: Footprint): boolean {
+  if (!structure || !tool) return false;
+  if (isLift(tool) && structure.shafts.some((s) => Math.abs(s.x - p.x) < structure!.tuning.minShaftSpacing)) return false;
+  if (tool === 'lobby') return p.low > 0 && p.low % structure.tuning.skyLobbyInterval === 0 && !structure.facilities.some((f) => f.floor === p.low);
+  return isClear(structure, p);
 }
 
-const canvas = document.getElementById('view') as HTMLCanvasElement;
-const ctx = canvas.getContext('2d')!;
-sizeCanvas(canvas, state);
+function build(at: Spot): void {
+  if (!tool) return;
+  if (tool === 'remove') {
+    const hit = view.pick(at), target = hit?.type === 'agent' ? null : hit;
+    // People stand in front of rooms, so look past them.
+    const room = target ?? roomAt(at);
+    if (room?.type === 'facility') act({ type: 'demolishFacility', facilityId: room.id }, 'The pier hall stays. A sold home can go once you can pay to rehouse its owners.');
+    else if (room?.type === 'stair') act({ type: 'removeStair', stairId: room.id });
+    else if (room?.type === 'shaft') select(room);
+    return;
+  }
+  const p = footprint(at);
+  if (!p) return;
+  const why = 'Something is in the way there.';
+  if (isLift(tool)) act({ type: 'placeShaft', shaftType: tool, x: p.x, floor: Math.max(0, at.floor) }, `A lift needs a clear column, ${structure!.tuning.minShaftSpacing} tiles from the next lift.`);
+  else if (tool === 'ramp') act({ type: 'placeStair', floorLow: p.low, x: p.x }, why);
+  else act({ type: 'placeFacility', kind: tool, floor: p.low, x: p.x }, tool === 'lobby' ? `A concourse needs a whole empty deck, such as ${deck(structure!.tuning.skyLobbyInterval)}.` : p.low < 1 ? 'Modules start on deck 2, above the pier.' : why);
+}
+function roomAt(at: Spot): Selection | null {
+  const f = structure?.facilities.find((q) => q.floor === at.floor && at.tile >= q.x && at.tile < q.x + q.width && (q.kind !== 'lobby' || q.floor > 0));
+  if (f) return { type: 'facility', id: f.id };
+  const st = structure?.stairs.find((q) => (at.floor === q.floorLow || at.floor === q.floorLow + 1) && at.tile >= q.x && at.tile < q.x + STAIR_WIDTH);
+  return st ? { type: 'stair', id: st.id } : null;
+}
 
+// ---------- Inspector ----------
+function select(next: Selection | null, show = false): void {
+  selection = next;
+  send({ type: 'select', selection });
+  if (!next) $('panel').hidden = true;
+  else {
+    $('tuning').hidden = true;
+    press(tuningButton, false);
+    if (show) view.showSelection(next);
+  }
+}
+
+let inspected = '';
+function renderInspector(v: InspectorView | null): void {
+  const panel = $('panel');
+  panel.hidden = v === null;
+  if (!v) return;
+  const same = JSON.stringify(v);
+  if (same === inspected && panel.childElementCount > 0) return;
+  inspected = same;
+  // Rebuilding would drop keyboard focus, so hand it back to the same button.
+  const focused = document.activeElement instanceof HTMLElement && panel.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  const button = (key: string, label: string, className: string, onclick: () => void, disabled = false) => {
+    const b = el('button', { type: 'button', textContent: label, className, onclick, disabled });
+    b.dataset.key = key;
+    return b;
+  };
+  panel.replaceChildren(
+    el('div', { className: 'head' }, el('h2', { textContent: v.title }), button('close', 'Close', '', () => select(null))),
+    el('dl', {}, ...v.rows.flatMap(([k, val]) => [el('dt', { textContent: k }), el('dd', { textContent: val })])),
+    el('div', { className: 'acts' },
+      ...v.links.map((l, i) => button(`link${i}`, l.label, 'link', () => select(l.to, true))),
+      ...v.buttons.map((b, i) => button(`act${i}`, b.label, '', () => act(b.action), b.disabled)),
+    ),
+  );
+  if (focused) panel.querySelector<HTMLElement>(`[data-key="${focused}"]`)?.focus();
+}
+
+// ---------- Bottom bar ----------
 let speed = 1;
 let paused = false;
-const sel: Selection = { agentId: null, shaftId: null, facilityId: null };
-
-// ---------- HUD ----------
-const hud = document.getElementById('hud')!;
-const clockEl = document.createElement('span');
-const cashEl = document.createElement('span');
-const statsEl = document.createElement('span');
-const pauseBtn = document.createElement('button');
-pauseBtn.textContent = 'Pause';
-pauseBtn.onclick = () => {
-  paused = !paused;
-  pauseBtn.textContent = paused ? 'Resume' : 'Pause';
-};
-hud.append(clockEl, cashEl, pauseBtn);
-for (const s of [0.5, 1, 2, 4, 8, 32]) {
-  const b = document.createElement('button');
-  b.textContent = `${s}×`;
-  b.classList.add('speed');
-  if (s === 1) b.classList.add('active');
-  b.onclick = () => {
-    speed = s;
-    hud.querySelectorAll('button.speed').forEach((x) => x.classList.remove('active'));
-    if (paused) { paused = false; pauseBtn.textContent = 'Pause'; }
-    b.classList.add('active');
-  };
-  hud.append(b);
+const pauseButton = el('button', { type: 'button', textContent: 'Pause', onclick: () => setPaused(!paused) });
+function setPaused(on: boolean): void {
+  paused = on;
+  press(pauseButton, on);
+  send({ type: 'pause', paused });
 }
-
-// Build modes: clicks on the canvas either inspect, place something, or bulldoze.
-type FacilityKind = keyof typeof CATALOG;
-type ShaftMode = 'shaft-standard' | 'shaft-service' | 'shaft-express';
-type BuildMode = 'inspect' | FacilityKind | 'stair' | 'demolish' | ShaftMode | 'skylobby';
-let buildMode: BuildMode = 'inspect';
-const modeButtons = new Map<BuildMode, HTMLButtonElement>();
-function setMode(m: BuildMode): void {
-  buildMode = buildMode === m ? 'inspect' : m;
-  for (const [mode, btn] of modeButtons) btn.classList.toggle('active', mode === buildMode);
+const SPEEDS = [0.5, 1, 2, 4, 8, 32];
+const speeds = choice('Speed', SPEEDS.map((s) => [s, `${s}×`]), speed, setSpeed);
+speeds.node.querySelector('legend')!.after(pauseButton);
+function setSpeed(s: number): void {
+  speed = s;
+  speeds.set(s);
+  send({ type: 'speed', speed });
+  if (paused) setPaused(false);
 }
-function modeLabel(mode: BuildMode): string {
-  const k = (n: number) => `$${Math.round(n / 1000)}k`;
-  if (mode === 'demolish') return 'bulldoze';
-  if (mode === 'stair') return `+ stairs (${k(state.tuning.stairCost)})`;
-  if (mode === 'shaft-standard') return `+ elevator (${k(state.tuning.shaftCost)})`;
-  if (mode === 'shaft-service') return `+ service elev (${k(state.tuning.shaftCostService)})`;
-  if (mode === 'shaft-express') return `+ express elev (${k(state.tuning.shaftCostExpress)})`;
-  if (mode === 'skylobby') return `+ sky lobby (${k(state.tuning.skyLobbyCost)}, every ${state.tuning.skyLobbyInterval}F)`;
-  if (mode === 'inspect') return 'inspect';
-  const def = CATALOG[mode];
-  const cost = state.tuning.facilities[mode].cost;
-  return `+ ${mode} (${k(cost)}${def.minStar > 1 ? `, ${def.minStar}★` : ''})`;
-}
-const buildModes: BuildMode[] = (
-  Object.values(CATALOG)
-    .filter((d) => d.buildable)
-    .map((d) => d.kind) as BuildMode[]
-).concat(['shaft-standard', 'shaft-service', 'shaft-express', 'skylobby', 'stair', 'demolish']);
-for (const mode of buildModes) {
-  const b = document.createElement('button');
-  b.textContent = modeLabel(mode);
-  b.onclick = () => setMode(mode);
-  modeButtons.set(mode, b);
-  hud.append(b);
-}
-hud.append(statsEl);
+press(pauseButton, false);
 
-/** Star-locked build buttons stay visible but disabled until unlocked;
- *  labels track tuned costs (the admin panel can change them mid-game). */
-function refreshBuildLocks(): void {
-  for (const [mode, btn] of modeButtons) {
-    if (mode in CATALOG) {
-      btn.disabled = CATALOG[mode as FacilityKind].minStar > state.star;
-    }
-    btn.textContent = modeLabel(mode);
-  }
-}
-refreshBuildLocks();
-
-// ---------- Save / load (GDD §9: autosave every sim-day + on close) ----------
-const saveInfo = document.createElement('span');
-saveInfo.className = 'hint';
-
-function applySave(file: NonNullable<Awaited<ReturnType<typeof loadNewest>>>): void {
-  state = file.state;
-  actionLog.length = 0;
-  actionLog.push(...file.actionLog);
-  lastDay = dayOf(state.tick);
-  sel.agentId = null;
-  sel.shaftId = null;
-  sel.facilityId = null;
-  sizeCanvas(canvas, state);
-  refreshBuildLocks();
-  renderPanel();
-  if (tuningPanel.classList.contains('open')) renderTuningPanel();
-}
-
-// New Game: reset to the base scenario (with any saved tuning defaults). A
-// testing convenience — wipes the current tower and action log but keeps the
-// admin panel's persisted new-game defaults.
-const newGameBtn = document.createElement('button');
-newGameBtn.textContent = 'New Game';
-newGameBtn.onclick = () => {
-  state = buildScenario({ ...SCENARIO, tuning: loadSavedTuningDefaults() });
-  actionLog.length = 0;
-  lastDay = dayOf(state.tick);
-  sel.agentId = null;
-  sel.shaftId = null;
-  sel.facilityId = null;
-  paused = false;
-  pauseBtn.textContent = 'Pause';
-  sizeCanvas(canvas, state);
-  refreshBuildLocks();
-  renderPanel();
-  if (tuningPanel.classList.contains('open')) renderTuningPanel();
-  saveInfo.textContent = ' new game';
-};
-
-const saveBtn = document.createElement('button');
-saveBtn.textContent = 'Save';
-saveBtn.onclick = () => {
-  saveLocal('manual', state, actionLog)
-    .then(() => { saveInfo.textContent = ' saved'; })
-    .catch(() => { saveInfo.textContent = ' save failed'; });
-};
-const loadBtn = document.createElement('button');
-loadBtn.textContent = 'Load';
-loadBtn.onclick = () => {
-  loadNewest(['manual', 'autosave', 'exit'])
-    .then((file) => {
-      if (file) {
-        applySave(file);
-        saveInfo.textContent = ` loaded (day ${dayOf(file.state.tick) + 1})`;
-      } else {
-        saveInfo.textContent = ' no save found';
-      }
-    })
-    .catch(() => { saveInfo.textContent = ' load failed'; });
-};
-hud.append(newGameBtn, saveBtn, loadBtn, saveInfo);
-
-// ---------- Admin tuning panel (playtest tool; M4 grows this a backend) ----------
-// Edits apply through the setTuning action, so they land in the action log
-// and replay exactly. "New-game defaults" persist the diff to localStorage.
-const tuningPanel = document.getElementById('tuning')!;
-const tuningBtn = document.createElement('button');
-tuningBtn.textContent = '⚙ tuning';
-tuningBtn.onclick = () => {
-  tuningPanel.classList.toggle('open');
-  if (tuningPanel.classList.contains('open')) renderTuningPanel();
-};
-hud.append(tuningBtn);
-
-/** Inputs are keyed by tuning path: "walkSpeed" or "facilities.hotel.nightlyRate". */
-function tuningValueAt(path: string): number {
-  const parts = path.split('.');
-  if (parts.length === 1) return state.tuning[parts[0] as never] as number;
-  return state.tuning.facilities[parts[1] as never][parts[2] as never] as number;
-}
-
-function renderTuningPanel(): void {
-  tuningPanel.innerHTML = '<h3>Tuning (admin)</h3>';
-
-  const groups = new Map<string, typeof TUNING_FIELDS[number][]>();
-  for (const def of TUNING_FIELDS) {
-    const g = groups.get(def.group);
-    if (g) g.push(def);
-    else groups.set(def.group, [def]);
-  }
-  for (const [group, defs] of groups) {
-    tuningPanel.insertAdjacentHTML('beforeend', `<h4>${group}</h4>`);
-    for (const def of defs) {
-      const row = document.createElement('div');
-      row.className = 'field';
-      const label = document.createElement('span');
-      label.textContent = def.label;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.step = 'any';
-      input.dataset.path = def.key;
-      input.value = String(tuningValueAt(def.key));
-      input.oninput = () => input.classList.toggle('dirty', Number(input.value) !== tuningValueAt(def.key));
-      row.append(label, input);
-      tuningPanel.append(row);
-    }
-  }
-
-  tuningPanel.insertAdjacentHTML('beforeend', '<h4>Facilities</h4>');
-  const table = document.createElement('table');
-  const head = document.createElement('tr');
-  head.innerHTML = '<th></th>' + FACILITY_TUNING_FIELDS.map((f) => `<th>${f.label}</th>`).join('');
-  table.append(head);
-  for (const kind of FACILITY_KINDS) {
-    if (!CATALOG[kind].buildable && kind !== 'lobby') continue;
-    const tr = document.createElement('tr');
-    const th = document.createElement('th');
-    th.textContent = kind;
-    tr.append(th);
-    for (const f of FACILITY_TUNING_FIELDS) {
-      const td = document.createElement('td');
-      const path = `facilities.${kind}.${f.key}`;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.step = 'any';
-      input.dataset.path = path;
-      input.value = String(tuningValueAt(path));
-      input.oninput = () => input.classList.toggle('dirty', Number(input.value) !== tuningValueAt(path));
-      td.append(input);
-      tr.append(td);
-    }
-    table.append(tr);
-  }
-  tuningPanel.append(table);
-
-  const msg = document.createElement('div');
-  msg.className = 'msg';
-
-  /** Collect edited fields into a validated patch. */
-  function collectPatch(): TuningPatch | null {
-    const patch: TuningPatch = {};
-    let changed = false;
-    for (const input of Array.from(tuningPanel.querySelectorAll<HTMLInputElement>('input[data-path]'))) {
-      const v = Number(input.value);
-      const path = input.dataset.path!;
-      if (!Number.isFinite(v) || v === tuningValueAt(path)) continue;
-      changed = true;
-      const parts = path.split('.');
-      if (parts.length === 1) {
-        (patch as Record<string, number>)[parts[0]] = v;
-      } else {
-        patch.facilities ??= {};
-        ((patch.facilities as Record<string, Record<string, number>>)[parts[1]] ??= {})[parts[2]] = v;
-      }
-    }
-    return changed ? patch : null;
-  }
-
-  const applyBtn = document.createElement('button');
-  applyBtn.textContent = 'Apply to game';
-  applyBtn.onclick = () => {
-    const patch = collectPatch();
-    if (!patch) {
-      msg.textContent = 'no changes';
-      return;
-    }
-    const err = validateTuningPatch(patch);
-    if (err !== null) {
-      msg.textContent = err;
-      return;
-    }
-    doAction({ type: 'setTuning', patch });
-    renderTuningPanel(); // re-read applied values (rebuilds the panel)
-    tuningPanel.querySelector('.msg')!.textContent = 'applied (recorded in action log)';
-    refreshBuildLocks();
-  };
-
-  const saveDefaultsBtn = document.createElement('button');
-  saveDefaultsBtn.textContent = 'Save as new-game defaults';
-  saveDefaultsBtn.onclick = () => {
-    localStorage.setItem(TUNING_DEFAULTS_KEY, JSON.stringify(diffFromDefaults(state.tuning)));
-    msg.textContent = 'saved — applies to new games on next reload';
-  };
-
-  const clearDefaultsBtn = document.createElement('button');
-  clearDefaultsBtn.textContent = 'Clear saved defaults';
-  clearDefaultsBtn.onclick = () => {
-    localStorage.removeItem(TUNING_DEFAULTS_KEY);
-    msg.textContent = 'cleared — new games use built-in defaults';
-  };
-
-  tuningPanel.append(applyBtn, saveDefaultsBtn, clearDefaultsBtn, msg);
-  tuningPanel.insertAdjacentHTML(
-    'beforeend',
-    '<div class="hint">Applied changes go through the action log (replay-safe) and are pinned in saves. Timebase, widths, and the 8-car cap are fixed by design.</div>',
-  );
-}
-
-let lastDay = dayOf(state.tick);
-window.addEventListener('beforeunload', () => {
-  void saveLocal('exit', state, actionLog); // best effort on close
-});
-// Browsers may kill a closing tab before the save above finishes. Hiding the
-// tab happens first (and also covers switching away), so save then too.
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') void saveLocal('exit', state, actionLog);
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.code === 'Space') { e.preventDefault(); pauseBtn.click(); }
-  if (e.code === 'Escape') setMode('inspect');
-});
-
-// ---------- Canvas clicks: build, bulldoze, or inspect ----------
-const SHAFT_MODE_TYPE: Record<ShaftMode, 'standard' | 'service' | 'express'> = {
-  'shaft-standard': 'standard',
-  'shaft-service': 'service',
-  'shaft-express': 'express',
-};
-
-canvas.addEventListener('click', (e) => {
-  const r = canvas.getBoundingClientRect();
-  const px = e.clientX - r.left;
-  const py = e.clientY - r.top;
-
-  if (buildMode === 'shaft-standard' || buildMode === 'shaft-service' || buildMode === 'shaft-express') {
-    // Player picks the x (where capacity is needed) and the anchor floor;
-    // the sim derives the span from the lobby zone (or full height for express)
-    // and enforces the placement rules.
-    const floor = canvasToFloor(canvas.height, py);
-    const x = Math.max(0, Math.min(LOT_WIDTH - 3, Math.round(canvasToTileX(px))));
-    const before = actionLog.length;
-    doAction({ type: 'placeShaft', shaftType: SHAFT_MODE_TYPE[buildMode], x, floor });
-    saveInfo.textContent = actionLog.length > before ? ' shaft placed' : ' placement blocked (rules/funds)';
-    return;
-  }
-  if (buildMode === 'skylobby') {
-    const floor = canvasToFloor(canvas.height, py);
-    const before = actionLog.length;
-    doAction({ type: 'placeFacility', kind: 'lobby', floor, x: 0 });
-    saveInfo.textContent =
-      actionLog.length > before ? ' sky lobby placed' : ` sky lobby needs a clear floor on a ×${state.tuning.skyLobbyInterval} level`;
-    return;
-  }
-  if (buildMode !== 'inspect' && buildMode !== 'stair' && buildMode !== 'demolish') {
-    const w = CATALOG[buildMode].width;
-    const floor = canvasToFloor(canvas.height, py);
-    const x = Math.max(0, Math.min(LOT_WIDTH - w, Math.round(canvasToTileX(px) - w / 2)));
-    doAction({ type: 'placeFacility', kind: buildMode, floor, x });
-    return;
-  }
-  if (buildMode === 'stair') {
-    // The clicked floor is the stair's lower floor.
-    const floorLow = canvasToFloor(canvas.height, py);
-    const x = Math.max(
-      0,
-      Math.min(LOT_WIDTH - STAIR_WIDTH, Math.round(canvasToTileX(px) - STAIR_WIDTH / 2)),
-    );
-    doAction({ type: 'placeStair', floorLow, x });
-    return;
-  }
-  if (buildMode === 'demolish') {
-    const facilityId = pickFacility(state, canvas.height, px, py);
-    if (facilityId !== null) {
-      const before = actionLog.length;
-      doAction({ type: 'demolishFacility', facilityId });
-      const soldFor = facilityById(state, facilityId)?.soldFor ?? 0;
-      if (actionLog.length === before && soldFor > 0) {
-        saveInfo.textContent = ` rehousing the owners costs $${soldFor.toLocaleString('en-US')}`;
-      }
-      return;
-    }
-    const stairId = pickStair(state, canvas.height, px, py);
-    if (stairId !== null) doAction({ type: 'removeStair', stairId });
-    return;
-  }
-
-  const agent = pickAgent(state, canvas.height, px, py);
-  sel.agentId = agent;
-  sel.shaftId = agent === null ? pickShaft(state, px) : null;
-  sel.facilityId =
-    agent === null && sel.shaftId === null ? pickFacility(state, canvas.height, px, py) : null;
-  renderPanel();
-});
-
-// ---------- Inspector panel ----------
-const panel = document.getElementById('panel')!;
-
-function fmtTod(t: number): string {
-  if (t < 0) return '—';
-  const h = Math.floor(t / TICKS_PER_HOUR);
-  const m = Math.floor((t % TICKS_PER_HOUR) / TICKS_PER_MINUTE);
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-
-function kv(label: string, value: string): string {
-  return `<div class="kv"><span>${label}</span><span>${value}</span></div>`;
-}
-
-/** Deep-link helpers: complaints and route lines jump to their culprit. */
-function selectShaft(id: number): void {
-  sel.agentId = null;
-  sel.facilityId = null;
-  sel.shaftId = id;
-  renderPanel();
-}
-function selectFacility(id: number): void {
-  sel.agentId = null;
-  sel.shaftId = null;
-  sel.facilityId = id;
-  renderPanel();
-}
-function jumpButton(label: string, onClick: () => void): HTMLButtonElement {
-  const b = document.createElement('button');
-  b.textContent = label;
-  b.onclick = onClick;
+const weather = choice<Weather>('Weather', [['smog', 'Smog'], ['rain', 'Rain'], ['storm', 'Acid storm'], ['sun', 'Sun breaks through']], 'rain', (w) => { view.weather = w; });
+function toggle(label: string, on: boolean, set: (on: boolean) => void): HTMLButtonElement {
+  const b = el('button', { type: 'button', textContent: label });
+  const apply = (v: boolean) => { press(b, v); set(v); };
+  b.onclick = () => apply(b.getAttribute('aria-pressed') !== 'true');
+  apply(on);
   return b;
 }
+const looks = el('fieldset', {}, el('legend', {}, 'View'),
+  el('button', { type: 'button', textContent: 'Zoom out', onclick: () => view.zoom(-1) }),
+  el('button', { type: 'button', textContent: 'Zoom in', onclick: () => view.zoom(1) }),
+  el('button', { type: 'button', textContent: 'Whole tower', onclick: () => view.home() }),
+  toggle('Fewer flashes', matchMedia('(prefers-reduced-motion: reduce)').matches, (v) => { view.calm = v; }),
+  toggle('High detail', true, (v) => { view.high = v; }),
+);
 
-function renderPanel(): void {
-  if (sel.agentId !== null) {
-    const a = state.agents[sel.agentId];
-    const home = facilityById(state, a.homeFacilityId);
-    // Current trip, spelled out leg by leg (the drawn route mirrors this).
-    let trip = '—';
-    if (a.activity !== 'offsite' && a.activity !== 'settled') {
-      const goal = `${a.intent !== 'none' ? a.intent : 'trip'} → F${a.destFloor}`;
-      const via =
-        a.legVia === 'shaft'
-          ? ` via shaft #${a.legViaId} to F${a.legFloor}`
-          : a.legVia === 'stair'
-            ? ` via stairs to F${a.legFloor}`
-            : '';
-      trip = goal + via;
-    }
-    panel.innerHTML =
-      `<h3>Person #${a.id}</h3>` +
-      kv('Doing', a.activity) +
-      kv('Trip', trip) +
-      kv('Floor', String(a.floor)) +
-      kv('Stress', `${a.stress.toFixed(1)} / 100 (peak today ${a.peakStressToday.toFixed(0)})`) +
-      kv(
-        'From',
-        `waits ${a.stressWaitToday.toFixed(1)} · noise ${a.stressNoiseToday.toFixed(1)} · stairs ${a.stressClimbToday.toFixed(1)} · no route ${a.stressStrandedToday.toFixed(1)}`,
-      ) +
-      kv('Waiting', a.activity === 'queuing' ? `${ticksToSeconds(a.waitTicks).toFixed(0)}s` : '—') +
-      kv('Role', a.role) +
-      kv('Home', home ? `${home.kind}, floor ${home.floor}` : 'demolished — departed') +
-      kv('Arrives', fmtTod(a.arriveTick)) +
-      kv('Lunch', fmtTod(a.lunchTick)) +
-      kv('Leaves', fmtTod(a.leaveTick));
-    if (home) panel.append(jumpButton('→ home unit', () => selectFacility(home.id)));
-    const rideShaft = a.shaftId >= 0 ? a.shaftId : a.legVia === 'shaft' ? a.legViaId : -1;
-    if (rideShaft >= 0) panel.append(jumpButton(`→ shaft #${rideShaft}`, () => selectShaft(rideShaft)));
-    if (a.worstWaitShaftId >= 0) {
-      panel.append(
-        jumpButton(
-          `→ worst wait (${Math.round(ticksToSeconds(a.worstWaitTicks))}s, shaft #${a.worstWaitShaftId})`,
-          () => selectShaft(a.worstWaitShaftId),
-        ),
-      );
-    }
-    return;
-  }
+const newGame = (scenario: ScenarioName) => () => {
+  select(null);
+  setPaused(false);
+  send({ type: 'new', scenario, tuning: savedTuning() });
+  fresh = true;
+  note(scenario === 'pier' ? 'A new tower on Pier Nine' : 'The test tower: 1,080 people');
+};
+const tuningButton = el('button', { type: 'button', textContent: 'Tuning', onclick: () => ($('tuning').hidden && structure ? openTuning(structure.tuning) : closeTuning()) });
+const tower = el('fieldset', {}, el('legend', {}, 'Tower'),
+  el('button', { type: 'button', textContent: 'Save', onclick: () => send({ type: 'save', slot: 'manual' }) }),
+  el('button', { type: 'button', textContent: 'Load', onclick: () => { select(null); fresh = true; send({ type: 'load', slots: ['manual', 'autosave', 'exit'] }); } }),
+  el('button', { type: 'button', textContent: 'New', onclick: newGame('pier') }),
+  el('button', { type: 'button', textContent: 'Test 1,080 people', onclick: newGame('stress') }),
+  tuningButton,
+);
+const hide = el('button', { type: 'button', className: 'keep', textContent: 'Hide panels', onclick: () => { hide.textContent = document.body.classList.toggle('bare') ? 'Show panels' : 'Hide panels'; } });
+const meter = el('p', { id: 'speed' });
+$('dock').append(speeds.node, weather.node, looks, tower, hide, meter);
 
-  if (sel.facilityId !== null) {
-    const f = facilityById(state, sel.facilityId);
-    if (!f) { sel.facilityId = null; renderPanel(); return; }
-    const def = CATALOG[f.kind];
-    const tenants = state.agents.filter((a) => a.homeFacilityId === f.id).length;
-    let html =
-      `<h3>${f.kind} (floor ${f.floor})</h3>` +
-      kv('Tenants', f.vacant ? 'vacant' : `${tenants}`) +
-      kv('Noise', f.noise > 0 ? `${f.noise} (stressing residents)` : '—');
-    if (f.soldFor > 0) html += kv('Rehousing cost', `$${f.soldFor.toLocaleString('en-US')} to demolish`);
-    if (tracksSatisfaction(def)) html += kv('Satisfaction', `${f.satisfaction.toFixed(0)} / 100`);
-    if (f.kind === 'hotel') html += kv('Room', f.dirty ? 'dirty — needs housekeeping' : 'clean');
-    panel.innerHTML = html;
-    if (tracksSatisfaction(def)) {
-      // Top complaints, each deep-linking to its culprit (GDD §5 Inspector).
-      const complaints = unitComplaints(state, f.id).slice(0, 3);
-      if (complaints.length === 0) {
-        panel.insertAdjacentHTML('beforeend', kv('Complaints', 'none'));
-      }
-      for (const c of complaints) {
-        if (c.cause === 'elevator waits' && c.shaftId !== undefined) {
-          panel.append(
-            jumpButton(`waits ~${c.waitSec}s at shaft #${c.shaftId}, F${c.floor}, ${c.bucket}`, () =>
-              selectShaft(c.shaftId!),
-            ),
-          );
-        } else if (c.cause === 'noise' && c.emitterFacilityId !== undefined) {
-          const emitter = facilityById(state, c.emitterFacilityId);
-          panel.append(
-            jumpButton(`noise from the ${emitter?.kind ?? 'neighbor'} next door`, () =>
-              selectFacility(c.emitterFacilityId!),
-            ),
-          );
-        } else if (c.cause === 'no route') {
-          panel.insertAdjacentHTML('beforeend', kv('No way to get here', `stuck on floor ${c.floor}`));
-        } else {
-          panel.insertAdjacentHTML('beforeend', kv('Complaint', c.cause));
-        }
-      }
-    }
-    panel.insertAdjacentHTML('beforeend', `<div class="hint">Click empty space to deselect.</div>`);
-    return;
-  }
-
-  if (sel.shaftId !== null) {
-    const shaft = state.shafts.find((s) => s.id === sel.shaftId);
-    if (!shaft) { sel.shaftId = null; renderPanel(); return; }
-    let queued = 0;
-    for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
-      queued += shaft.queueUp[f].length + shaft.queueDown[f].length;
-    }
-    const riding = shaft.cars.reduce((n, c) => n + c.passengers.length, 0);
-    const avgWait =
-      shaft.boardedToday > 0
-        ? `${ticksToSeconds(shaft.waitTicksToday / shaft.boardedToday).toFixed(0)}s over ${shaft.boardedToday} riders`
-        : '—';
-    panel.innerHTML =
-      `<h3>Shaft #${shaft.id} (${shaft.type})</h3>` +
-      kv('Cars', String(shaft.cars.length)) +
-      kv('Riding', String(riding)) +
-      kv('Queued', String(queued)) +
-      kv('Avg wait today', avgWait) +
-      kv(
-        'Serves',
-        shaft.type === 'express'
-          ? `lobbies only, F${shaft.lowFloor}–${shaft.highFloor}`
-          : `floors ${shaft.lowFloor}–${shaft.highFloor}`,
-      );
-    const addCar = document.createElement('button');
-    addCar.textContent = '+ car';
-    addCar.disabled = shaft.cars.length >= 8;
-    addCar.onclick = () => { doAction({ type: 'addCar', shaftId: shaft.id }); renderPanel(); };
-    const rmCar = document.createElement('button');
-    rmCar.textContent = '− car';
-    rmCar.disabled = shaft.cars.length <= 1;
-    rmCar.onclick = () => { doAction({ type: 'removeCar', shaftId: shaft.id }); renderPanel(); };
-    const rmShaft = document.createElement('button');
-    rmShaft.textContent = 'demolish shaft';
-    rmShaft.disabled = state.shafts.length <= 1;
-    rmShaft.onclick = () => {
-      doAction({ type: 'removeShaft', shaftId: shaft.id });
-      sel.shaftId = null;
-      renderPanel();
-    };
-    panel.append(addCar, rmCar, rmShaft);
-    return;
-  }
-
-  panel.innerHTML =
-    `<h3>Inspector</h3>` +
-    `<div class="hint">Click a person, shaft, or unit to inspect it.</div>` +
-    `<div class="hint">Elevators: pick a type up top (standard / service / express), then click where on a floor to place it. Standard &amp; service serve one lobby zone; express spans the tower, stopping only at lobby floors. Add a sky lobby (every ${state.tuning.skyLobbyInterval} floors) to open a new zone.</div>`;
-  const logInfo = document.createElement('div');
-  logInfo.className = 'hint';
-  logInfo.textContent = `${actionLog.length} actions logged this session`;
-  panel.append(logInfo);
+function openTuning(t: Tuning): void {
+  $('panel').hidden = true;
+  if (selection) select(null);
+  $('tuning').hidden = false;
+  press(tuningButton, true);
+  renderTuning($('tuning'), t, (patch) => { act({ type: 'setTuning', patch }); note('Applied to this tower'); }, closeTuning);
 }
-renderPanel();
-
-// Keep live numbers fresh while something is selected; re-check star locks.
-setInterval(() => {
-  refreshBuildLocks();
-  if (sel.agentId !== null || sel.shaftId !== null || sel.facilityId !== null) renderPanel();
-}, 500);
-
-// ---------- Fixed-timestep loop ----------
-let last = performance.now();
-let acc = 0;
-const MS_PER_TICK = 1000 / TICKS_PER_SECOND;
-
-function frame(now: number) {
-  const dt = Math.min(now - last, 250); // clamp tab-switch spikes
-  last = now;
-  if (!paused) {
-    acc += dt * speed;
-    let steps = 0;
-    while (acc >= MS_PER_TICK && steps < 2000) {
-      tick(state);
-      acc -= MS_PER_TICK;
-      steps++;
-    }
-    // Autosave once per sim-day, right after midnight ticks over.
-    const d = dayOf(state.tick);
-    if (d !== lastDay) {
-      lastDay = d;
-      saveLocal('autosave', state, actionLog)
-        .then(() => { saveInfo.textContent = ` autosaved day ${d}`; })
-        .catch(() => { saveInfo.textContent = ' autosave failed'; });
-    }
-  }
-  render(ctx, state, sel);
-  const s = hudStats(state);
-  clockEl.textContent = s.clockText;
-  cashEl.textContent = ` $${state.cash.toLocaleString('en-US')} `;
-  statsEl.textContent = ` ${'★'.repeat(s.star)} pop ${s.pop} | in tower: ${s.inTower} | queuing: ${s.queuing} | riding: ${s.riding} | avg wait today: ${s.avgWaitSec}s | worst queue: ${s.maxQueue}`;
-  requestAnimationFrame(frame);
+function closeTuning(): void {
+  $('tuning').hidden = true;
+  press(tuningButton, false);
 }
-requestAnimationFrame(frame);
+
+// ---------- Mouse and keyboard ----------
+let drag: { x: number; y: number; far: number } | null = null;
+let hover: Spot | null = null;
+canvas.onpointerdown = (e) => {
+  drag = { x: e.clientX, y: e.clientY, far: 0 };
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove = (e) => {
+  hover = view.spot(e.clientX, e.clientY);
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.far += Math.hypot(dx, dy);
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.far > 5) {
+    canvas.classList.add('dragging');
+    view.pan(-dx, -dy);
+  }
+};
+canvas.onpointerup = (e) => {
+  const click = drag !== null && drag.far <= 5;
+  endDrag();
+  if (!click || e.button !== 0) return;
+  const at = view.spot(e.clientX, e.clientY);
+  if (tool) build(at);
+  else select(view.pick(at));
+};
+const endDrag = () => { drag = null; canvas.classList.remove('dragging'); };
+canvas.onpointercancel = endDrag;
+canvas.onpointerleave = () => { hover = null; };
+
+let wheel = 0;
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  wheel += e.deltaY;
+  if (Math.abs(wheel) < 60) return;
+  view.zoom(wheel < 0 ? 1 : -1, e.clientX, e.clientY);
+  wheel = 0;
+}, { passive: false });
+
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, -60], ArrowDown: [0, 60] };
+document.addEventListener('keydown', (e) => {
+  const target = e.target as HTMLElement;
+  if (e.ctrlKey || e.metaKey || e.altKey || target.closest('input')) return;
+  const onButton = target.closest('button') !== null;
+  if (ARROWS[e.key]) { e.preventDefault(); view.pan(...ARROWS[e.key]); }
+  else if (e.key === ' ' && !onButton) { e.preventDefault(); setPaused(!paused); }
+  else if (e.key === 'Escape') { if (tool) setTool(null); else if (selection) select(null); }
+  else if (e.key === '+' || e.key === '=') view.zoom(1);
+  else if (e.key === '-') view.zoom(-1);
+  else if (e.key === 'x') setTool(tool === 'remove' ? null : 'remove');
+  else if (['1', '2', '3', '4'].includes(e.key)) setSpeed([1, 2, 4, 8][Number(e.key) - 1]);
+});
+
+document.addEventListener('visibilitychange', () => send({ type: 'hidden', hidden: document.hidden }));
+addEventListener('pagehide', () => send({ type: 'save', slot: 'exit' }));
+
+// ---------- Top bar ----------
+const partOfDay = (h: number): string => (h < 5 || h >= 20.5 ? 'Night' : h < 8 ? 'Dawn' : h < 17 ? 'Day' : 'Dusk');
+function renderBar(h: Hud): void {
+  const hh = Math.floor(h.hour), mm = Math.floor((h.hour - hh) * 60);
+  $('clock').textContent = `${partOfDay(h.hour)}, day ${h.day + 1}, ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}${h.workday ? '' : ', rest day'}`;
+  $('funds').textContent = glim(h.cash);
+  $('people').textContent = `${h.pop} belong here, ${h.inTower} in the tower`;
+  $('lifts').textContent = `${h.queuing} waiting for lifts, average wait ${h.avgWaitSec.toFixed(1)} seconds`;
+}
+setInterval(() => { if (hud) { renderBar(hud); refreshBuild(); } }, 200);
+
+// ---------- Draw loop ----------
+new ResizeObserver(() => view.resize()).observe(canvas);
+let last = 0, frames = 0, since = 0;
+function draw(ms: number, dt: number): void {
+  const p = hover && !drag?.far ? footprint(hover) : null;
+  view.frame(ms, dt, paused ? 0 : speed, { selection, ghost: p && { ...p, ok: allowed(p) } });
+}
+function loop(ms: number): void {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (ms - last) / 1000 || 0);
+  last = ms;
+  if (!structure) return;
+  draw(performance.now(), dt);
+  frames++;
+  if (ms - since > 1000) {
+    meter.textContent = `${Math.round((frames * 1000) / (ms - since))} frames a second, ${view.crowd.shown} people on screen`;
+    frames = 0;
+    since = ms;
+  }
+}
+// #still stops the loop so a test can draw exactly the frames it wants.
+if (location.hash === '#still') Object.assign(window, { game: { view, draw, send, select, tickMs: 1000 / TICKS_PER_SECOND } });
+else requestAnimationFrame(loop);
+
+send({ type: 'new', scenario: 'pier', tuning: savedTuning() });

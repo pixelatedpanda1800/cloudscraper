@@ -1,6 +1,8 @@
 # Rise from the Sump look test
 
 A three.js test of the art direction: lighting, weather, materials and speed, set on Pier Nine in the Sump.
+The look was approved on 27 December 2026, and the game now draws with its own copy of this code in `src/view/`. This page stays as the reference.
+
 All art is original and drawn in code (`src/paint.js`, `src/set.js`, `src/cast.js`). There are no image files.
 
 - `src/title.js`: the working title and the roof board. Rename the game here; also update the title and search text in `index.html`, which show before the scene loads.

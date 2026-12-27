@@ -2,45 +2,28 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>CloudScraper — M0 Debug Sim</title>
-    <style>
-      body { margin: 0; background: #14161c; color: #cfd3dc; font: 13px/1.4 ui-monospace, Menlo, monospace; }
-      #hud { padding: 8px 12px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
-      #hud button { background: #262a35; color: #cfd3dc; border: 1px solid #3a4050; padding: 3px 10px; cursor: pointer; font: inherit; }
-      #hud button.active { background: #3d72d9; color: #fff; border-color: #3d72d9; }
-      #row { display: flex; gap: 12px; padding: 0 12px 12px; align-items: flex-start; }
-      #wrap { overflow: auto; }
-      canvas { background: #0c0e12; display: block; image-rendering: pixelated; cursor: crosshair; }
-      #panel { min-width: 230px; max-width: 280px; background: #191d27; border: 1px solid #2a3040; padding: 10px 12px; }
-      #panel h3 { margin: 0 0 6px; font-size: 12px; color: #8fa3c8; text-transform: uppercase; letter-spacing: 1px; }
-      #panel .kv { display: flex; justify-content: space-between; gap: 8px; }
-      #panel .kv span:first-child { color: #7f8aa3; }
-      #panel button { margin: 6px 4px 0 0; background: #262a35; color: #cfd3dc; border: 1px solid #3a4050; padding: 3px 8px; cursor: pointer; font: inherit; }
-      #panel button:disabled { opacity: 0.4; cursor: default; }
-      #panel .hint { color: #5b6478; margin-top: 8px; }
-      #tuning { display: none; min-width: 340px; max-width: 400px; max-height: 80vh; overflow-y: auto; background: #191d27; border: 1px solid #2a3040; padding: 10px 12px; }
-      #tuning.open { display: block; }
-      #tuning h3 { margin: 0 0 6px; font-size: 12px; color: #8fa3c8; text-transform: uppercase; letter-spacing: 1px; }
-      #tuning h4 { margin: 10px 0 4px; font-size: 11px; color: #7f8aa3; text-transform: uppercase; letter-spacing: 1px; }
-      #tuning .field { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 2px 0; }
-      #tuning .field span { color: #9aa3b8; }
-      #tuning input { width: 82px; background: #10131a; color: #cfd3dc; border: 1px solid #3a4050; padding: 2px 5px; font: inherit; text-align: right; }
-      #tuning input.dirty { border-color: #e8c860; }
-      #tuning table { border-collapse: collapse; margin-top: 4px; }
-      #tuning th, #tuning td { padding: 1px 3px; font-size: 11px; color: #9aa3b8; text-align: right; }
-      #tuning td input { width: 58px; font-size: 11px; }
-      #tuning button { margin: 8px 4px 0 0; background: #262a35; color: #cfd3dc; border: 1px solid #3a4050; padding: 3px 8px; cursor: pointer; font: inherit; }
-      #tuning .hint { color: #5b6478; margin-top: 6px; }
-      #tuning .msg { margin-top: 6px; color: #e8c860; min-height: 1.2em; }
-    </style>
+    <title>Rise from the Sump</title>
+    <meta name="claude:search" content="Rise from the Sump: an original cyberpunk tower management game in the browser. Watch people walk, queue and ride lifts in a lit pixel art tower on a drowned pier, then build workshops, capsule lofts, noodle counters, lifts and ramps. Zoom, pan, change speed and weather, and click anyone to see where they are going. A city builder and tower simulation game." />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&display=swap" />
+    <link rel="stylesheet" href="./src/ui/style.css" />
   </head>
   <body>
-    <div id="hud"></div>
-    <div id="row">
-      <div id="wrap"><canvas id="view"></canvas></div>
-      <div id="panel"></div>
-      <div id="tuning"></div>
-    </div>
+    <canvas id="view" tabindex="0" aria-label="Cutaway view of your tower on Pier Nine. Drag to look around, scroll to zoom, click a person, room or lift to inspect it."></canvas>
+    <header id="bar">
+      <h1 id="title">Rise from the Sump</h1>
+      <p id="clock"></p>
+      <p id="funds"></p>
+      <p id="people"></p>
+      <p id="lifts"></p>
+    </header>
+    <nav id="build" aria-label="Build"></nav>
+    <aside id="panel" aria-label="Inspector" hidden></aside>
+    <aside id="tuning" aria-label="Tuning" hidden></aside>
+    <p id="note" role="status"></p>
+    <footer id="dock"></footer>
+    <p id="load">Painting the city</p>
+    <p id="fail" hidden></p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
