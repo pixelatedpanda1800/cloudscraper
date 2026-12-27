@@ -1,214 +1,241 @@
 import type { RngState } from './rng';
 import type { Tuning } from './tuning';
 
-/** All state is plain JSON-serializable data — no classes, no functions.
- *  This is what gets snapshotted to the server later (GDD §12). */
+/** Everything here is plain JSON: no classes, no functions. It is what gets
+ *  saved, replayed and, later, checked by the server (GDD §12). */
 
-export type FacilityKind =
-  | 'lobby'
-  | 'office'
-  | 'condo'
-  | 'fastfood'
-  | 'hotel'
-  | 'housekeeping'
-  | 'security';
+export type ModuleKind =
+  | 'hall' | 'loft' | 'workshop' | 'stall' | 'fabricator' | 'noodle' | 'bathhouse'
+  | 'tap' | 'turbine' | 'battery' | 'concourse' | 'crown';
 
-/** Who an agent is; picks their schedule generator and settled/offsite
- *  behavior (agents.ts). New facility content adds roles here.
- *  officeWorker: 9–5 weekdays + lunch trips. resident: lives in a condo,
- *  out weekday working hours, home overnight. staff: works the facility's
- *  opening hours, weekends included. hotelGuest: one agent per room modeling
- *  successive guests — checks in evenings (when the room is clean), out
- *  mornings. housekeeper: cleans dirty hotel rooms from a housekeeping
- *  office. */
-export type AgentRole = 'officeWorker' | 'resident' | 'staff' | 'hotelGuest' | 'housekeeper';
-/** Fixed order — hash.ts indexes into it. */
-export const AGENT_ROLES: AgentRole[] = ['officeWorker', 'resident', 'staff', 'hotelGuest', 'housekeeper'];
+/** The five communities of GDD §5.2. Only the first two live under the Lid. */
+export const TIDEFOLK = 0;
+export const SHIFTWORKS = 1;
+export const SUMP_COMMUNITIES = 2;
 
-export interface Facility {
+export interface Spine {
   id: number;
-  kind: FacilityKind;
-  floor: number;
-  x: number; // left edge, tiles
-  width: number;
-  builtTick: number; // when placed; drives the demolish-refund window (GDD §9)
-  cost: number; // what was actually paid (0 for scenario-built); refunds are a fraction of this
-  /** One-time-sale units (condos): true once the sale price has been
-   *  collected. Selling zeroes `cost` — no demolish refund on a sold unit. */
-  sold: boolean;
-  /** What the unit sold for (0 until sold). Demolishing a sold home pays this
-   *  back as a rehousing payment, so build-sell-demolish always loses money. */
-  soldFor: number;
-  /** Noise reaching this unit from emitters within ±1 floor / 2 tiles
-   *  (GDD §4 adjacency). Recomputed on every place/demolish, stored so the
-   *  per-tick stress path and the inspector read plain state. */
-  noise: number;
-  /** Rolling tenant satisfaction 0–100 (GDD §5), updated nightly from the
-   *  tenants' peak stress. Only meaningful for rent/sale units. */
-  satisfaction: number;
-  /** Consecutive quarters below the leave threshold; at 2 the tenants go. */
-  lowSatQuarters: number;
-  /** Tenants left; unit pays upkeep instead of rent until it re-lets. */
-  vacant: boolean;
-  vacantSinceTick: number;
-  /** Hotel rooms: needs housekeeping before tonight's guest will check in. */
-  dirty: boolean;
-  /** Hotel rooms: id of the housekeeper who claimed the cleaning job (-1 none). */
-  assignedTo: number;
+  bay: number;
+  top: number; // highest floor it reaches
+  /** Load climbing right now. Above the draw limit, every cab here slows. */
+  draw: number;
+  /** A loaded cab climbed / came down here in the last tick. */
+  climbing: boolean;
+  falling: boolean;
 }
 
-export type AgentActivity =
-  | 'offsite' // not in tower
-  | 'walking' // moving along a floor toward targetX
-  | 'queuing' // waiting at an elevator shaft
-  | 'riding' // inside an elevator car
-  | 'climbing' // on a stair between two floors
-  | 'settled'; // at desk / destination, until next schedule event
-/** Fixed orders — hash.ts indexes into them. */
-export const AGENT_ACTIVITIES: AgentActivity[] = ['offsite', 'walking', 'queuing', 'riding', 'climbing', 'settled'];
+/** How one module spoils (or warms) another: the strength and the module to blame. */
+export interface Spill { heat: number; heatFrom: number; noise: number; noiseFrom: number; glow: number; glowFrom: number; leak: number; leakFrom: number }
 
-export type AgentIntent =
-  | 'work'
-  | 'leave'
-  | 'lunch-out'
-  | 'lunch-back'
-  | 'lunch-back-pending'
-  | 'service'
-  | 'none';
-export const AGENT_INTENTS: AgentIntent[] = [
-  'work',
-  'leave',
-  'lunch-out',
-  'lunch-back',
-  'lunch-back-pending',
-  'service',
-  'none',
-];
+export interface Module {
+  id: number;
+  kind: ModuleKind;
+  floor: number;
+  x: number; // leftmost bay
+  cost: number; // what was paid
+  builtTick: number;
+  condition: number; // 100 = new
+  dark: boolean; // no power right now
+  darkTicks: number; // today
+  open: boolean; // venues and stalls: enough crew inside
+  /** Goes dark first when charge runs short. */
+  shedFirst: boolean;
+  bell: -1 | 0 | 1; // shift bell, in steps
+  workTicks: number; // crew time today
+  guests: number; // seats taken
+  visits: number; // today
+  turnedAway: number; // today
+  takings: number; // glim today from visits
+  making: number; // progress on the next crate of Parts, 0-1
+  parts: number; // crown only: Parts fitted
+  /** Homes: when the next household steps off a boat; -1 when lived in. */
+  arrivesAt: number;
+  unhappyDawns: number;
+  /** What it paid at the last dawn, and why it was not the full amount. */
+  lastPaid: number;
+  lastWhy: PayReason;
+  spill: Spill;
+}
+export type PayReason = 'full' | 'new' | 'empty' | 'dark' | 'unreachable' | 'crew' | 'worn' | 'seized';
 
-export type LegVia = 'none' | 'shaft' | 'stair';
-export const LEG_VIAS: LegVia[] = ['none', 'shaft', 'stair'];
+export interface Ramp { id: number; floor: number; x: number; cost: number; builtTick: number } // joins floor and floor + 1
 
+export type Behaviour = 'sweep' | 'shuttle' | 'freight' | 'balance';
+export interface Cab {
+  pos: number; // floor, fractional. May overrun the ends while waiting out of the way
+  door: number; // ticks until the doors close
+  hold: number; // ticks spent waiting for a full load or a balancing cab
+  load: number[]; // agent ids
+}
+export interface Line {
+  id: number;
+  spine: number;
+  track: number;
+  low: number;
+  high: number;
+  stops: number[]; // floors, ascending
+  behaviour: Behaviour;
+  dir: -1 | 1; // cabs on one track cannot pass, so they climb and fall together
+  cabs: Cab[]; // lowest first
+  up: number[][]; // people waiting to climb, by floor
+  down: number[][];
+  spent: number; // charge today
+  returned: number;
+  boarded: number; // today
+  waited: number; // ticks, today
+  waitByHour: number[]; // ticks, today, by hour since dawn
+  boardedByHour: number[];
+  cost: number;
+  builtTick: number;
+}
+
+export type Activity = 'away' | 'walk' | 'queue' | 'ride' | 'ramp' | 'stay';
+export type Goal = 'none' | 'home' | 'work' | 'meal' | 'bath' | 'city' | 'leave' | 'sitin' | 'deliver';
+export type Via = 'none' | 'line' | 'ramp';
+
+/** Why patience was lost. Index into Agent.lost. */
+export const CAUSES = ['wait', 'stranded', 'crowd', 'late', 'hungry', 'heat', 'noise', 'glow', 'leak', 'dark', 'wading', 'smog', 'promise'] as const;
+export type Cause = (typeof CAUSES)[number];
+
+/** A person, or a crate of Parts on its trolley: both walk, queue and ride. */
 export interface Agent {
   id: number;
-  role: AgentRole;
-  homeFacilityId: number; // facility they belong to; -1 = departed (it was demolished)
-  activity: AgentActivity;
+  gone: boolean; // slot is free
+  crate: boolean;
+  home: number; // module id, -1 = lives in the city
+  work: number; // module id, -1 = works in the city
+  shift: number;
+  community: number;
+  cast: number; // named character, -1 for everyone else
+  since: number; // day they arrived
+  regular: boolean;
+  act: Activity;
+  goal: Goal;
+  place: number; // module the goal is about, -1 = none
   floor: number;
   x: number;
-  targetX: number;
-  /** Final destination floor of the current trip. */
-  destFloor: number;
-  /** What to do on arrival at destFloor. 'lunch-back-pending' = lingering at
-   *  lunch; 'service' = housekeeper working a room. */
-  intent: AgentIntent;
-  shaftId: number; // shaft chosen while queuing/riding, else -1
-  /** Current floor-changing leg, re-planned at each floor (agents.ts planNextLeg).
-   *  A trip is a chain of legs; each leg must end strictly closer to destFloor. */
-  legVia: LegVia;
-  legViaId: number; // shaft/stair id, -1 when legVia is 'none'
-  legFloor: number; // floor this leg ends at, -1 when no active leg
-  climbTicksLeft: number; // >0 only while climbing a stair
-  /** Facility this trip patronizes (lunch venue, room being serviced);
-   *  resolved on arrival. -1 when the trip has no target facility. */
-  visitFacilityId: number;
-  /** Stress bookkeeping for legibility (GDD §5): today's totals by cause and
-   *  the single worst elevator wait — this is what complaints and the
-   *  inspector cite. Reset at midnight after feeding unit satisfaction. */
-  stressWaitToday: number;
-  stressNoiseToday: number;
-  stressClimbToday: number;
-  /** From standing on a floor with no route onward (no stair or elevator). */
-  stressStrandedToday: number;
-  peakStressToday: number;
-  worstWaitTicks: number;
-  worstWaitShaftId: number;
-  worstWaitFloor: number;
-  worstWaitTod: number; // tick-of-day the wait ended; -1 = none yet
-  stress: number; // 0–100
-  waitTicks: number; // current continuous wait (for stats/debug)
-  /** Ticks (day-relative) for today's schedule; recomputed each midnight. */
-  arriveTick: number;
-  lunchTick: number; // -1 if no lunch trip today
-  leaveTick: number;
+  tx: number;
+  dest: number; // floor
+  via: Via;
+  viaId: number;
+  toFloor: number; // where this leg ends
+  ramp: number; // ticks left on a ramp
+  wait: number; // ticks in the present queue
+  until: number; // tick a meal, bath or wait for a seat ends
+  seated: boolean;
+  shun: number; // venue that turned them away last time
+  startAt: number; // next or present shift
+  endAt: number;
+  clocked: boolean; // reached work this shift
+  mealAt: number;
+  ate: boolean;
+  bathAt: number; // -1 = not today
+  tripStart: number;
+  tripFrom: number;
+  tripWait: number;
+  tripLine: number; // line of the longest wait
+  path: number[]; // floors changed at
+  patience: number;
+  lost: number[]; // today, by cause
+  blame: number[]; // module or line id, by cause
+  blameFloor: number[];
 }
 
-/** Elevator kinds (GDD §7). standard: intra-zone workhorse. service:
- *  staff/housekeeping only. express: full height, stops only at lobby floors
- *  (ground + sky lobbies). Fixed order — hash.ts indexes into it. */
-export type ShaftType = 'standard' | 'service' | 'express';
-export const SHAFT_TYPES: ShaftType[] = ['standard', 'service', 'express'];
-
-export type CarState = 'idle' | 'moving' | 'doors';
-/** Fixed order — hash.ts indexes into it. */
-export const CAR_STATES: CarState[] = ['idle', 'moving', 'doors'];
-
-export interface ElevatorCar {
-  pos: number; // floor position, float
-  state: CarState;
-  dir: -1 | 0 | 1;
-  target: number; // target floor when moving
-  doorTicks: number; // countdown while doors open
-  passengers: { agentId: number; dest: number }[];
-}
-
-export interface ElevatorShaft {
+export type PromiseKind = 'meal' | 'bath' | 'wait' | 'quiet' | 'jobs' | 'light' | 'homes' | 'mend';
+/** Named to stay clear of the language's own Promise. */
+export interface Pledge {
   id: number;
-  x: number; // tile position
-  lowFloor: number;
-  highFloor: number;
-  cars: ElevatorCar[]; // SimTower allowed up to 8 cars per shaft
-  /** standard / service (staff-only) / express (lobby-floors-only). GDD §7. */
-  type: ShaftType;
-  builtTick: number; // when placed; drives the demolish-refund window (GDD §9)
-  cost: number; // what was actually paid (0 for scenario-built)
-  /** Per-shaft diagnostics (GDD §7), reset at midnight: what complaint
-   *  deep-links land on. */
-  boardedToday: number;
-  waitTicksToday: number;
-  /** FIFO queues of agentIds waiting on each floor, by direction. Keys are floor numbers. */
-  queueUp: Record<number, number[]>;
-  queueDown: Record<number, number[]>;
+  kind: PromiseKind;
+  community: number;
+  floor: number;
+  n: number;
+  due: number; // day, judged at its dawn
+  accepted: boolean;
+  /** Promises about a stretch of time count the clean days so far. */
+  progress: number;
 }
 
-/** A stair flight connecting floorLow ↔ floorLow+1 (GDD §4: max ±1 floor).
- *  Escalators (3★) will reuse this shape with a speed/role variant. */
-export interface Stair {
-  id: number;
-  floorLow: number;
-  x: number; // left edge, tiles
-  builtTick: number; // demolish-refund window (GDD §9)
-  cost: number; // what was actually paid (0 for scenario-built)
+/** One journey for the "worst journeys" list. */
+export interface Journey { agent: number; from: number; to: number; ticks: number; wait: number; line: number; path: number[]; tick: number }
+
+export interface DayRecord {
+  day: number;
+  income: number;
+  rent: number;
+  work: number;
+  visits: number;
+  goods: number;
+  gridBill: number;
+  own: number; // charge used that the tower made itself
+  bought: number;
+  good: number; // good trips
+  trips: number;
+  waited: number;
+  boarded: number;
+  patience: number; // average
+  trust: number[];
+  missedMeals: number;
+  dark: number; // module-ticks without power
+  people: number;
 }
 
-export interface SimStats {
-  /** rolling counters, reset daily */
-  boardedToday: number;
-  totalWaitTicksToday: number;
-  maxQueueToday: number;
+export type NewsKind =
+  | 'arrived' | 'left' | 'brownout' | 'lit' | 'highwater' | 'receded' | 'kept' | 'broken' | 'offer' | 'worn' | 'full'
+  | 'sitin' | 'seized' | 'repaid' | 'test' | 'signed' | 'crown' | 'through' | 'party' | 'regular' | 'dim';
+export interface News { id: number; tick: number; kind: NewsKind; a: number; b: number; text: string }
+
+export type Clause = 'none' | 'openPier' | 'ownBoats';
+export interface Charter {
+  /** Running streaks and passed tests: power, flow, trust. */
+  streak: number[];
+  passed: boolean[];
+  clause: Clause;
+  /** building: tests under way. signed: raise the crown. through: the Lid is broken. */
+  stage: 'building' | 'signed' | 'through';
+  throughTick: number;
 }
+
+export interface Undo { type: 'module' | 'ramp' | 'line' | 'cab' | 'plate' | 'spine'; id: number; a: number; b: number; cost: number; tick: number }
 
 export interface SimState {
-  tick: number; // absolute tick since sim start
+  tick: number;
   seed: number;
   rng: RngState;
-  cash: number; // dollars; all changes via actions or economy events
-  star: number; // progression rating (GDD §6); monotonic, gates the catalog
-  floors: number; // floor count above ground incl. ground (0-indexed: 0..floors-1)
-  /** Runtime gameplay tunables (tuning.ts). Part of the snapshot so replays
-   *  run against the exact numbers the game was played with; mutate only via
-   *  the setTuning action. */
+  intensity: number; // 0 gentle, 1 standard, 2 wild
+  cash: number;
+  nextId: number;
   tuning: Tuning;
-  facilities: Facility[];
+  spines: Spine[];
+  plates: number[]; // per floor, one bit per bay. Floor 0 is all pier.
+  modules: Module[];
+  ramps: Ramp[];
+  lines: Line[];
   agents: Agent[];
-  shafts: ElevatorShaft[];
-  stairs: Stair[];
-  stats: SimStats;
-}
-
-/** Convenience clock view (derived, never stored). */
-export interface SimClock {
-  day: number;
-  hour: number;
-  minute: number;
-  isWorkday: boolean;
+  undo: Undo[];
+  /** Counts structural changes, so derived routes know when to rebuild. */
+  layout: number;
+  power: {
+    stored: number;
+    lift: number; // net charge lifts used since the last step
+    demand: number; // rates per day, for the dial
+    own: number;
+    bought: number;
+    short: number;
+    brownout: boolean;
+    plan: 'work' | 'homes' | 'pay';
+  };
+  parts: number; // in the pier hall
+  reserve: number; // keep this many before selling
+  trust: number[];
+  promises: Pledge[];
+  water: { plan: 'shutter' | 'run'; high: boolean };
+  sitin: { community: number; floor: number; cause: number } | null;
+  party: { floor: number; answer: 'ask' | 'fund' | 'quiet' } | null;
+  advance: number; // glim still owed to Meridian Grid
+  seized: { floor: number; price: number } | null;
+  charter: Charter;
+  today: DayRecord;
+  history: DayRecord[];
+  worst: Journey[]; // today, longest first
+  news: News[];
 }

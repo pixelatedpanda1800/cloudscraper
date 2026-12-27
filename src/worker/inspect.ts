@@ -1,166 +1,120 @@
-import { CONCOURSE_NAME, LIFT_NAMES, MODULE_NAMES, ROLE_NAMES, deck, glim } from '../names';
-import { CATALOG, tracksSatisfaction } from '../sim/catalog';
+import { CAUSE_NAMES, COMMUNITY_NAMES, MODULE_NAMES, SHIFT_NAMES, deck, glim, lineName, payText, personName, plural, sentence } from '../names';
+import { MEND_GLIM, MEND_PARTS, rehousing } from '../sim/actions';
 import { ticksToSeconds } from '../sim/clock';
-import { MAX_CARS_PER_SHAFT, TICKS_PER_HOUR, TICKS_PER_MINUTE } from '../sim/constants';
-import { facilityById, shaftById, stairById, unitComplaints } from '../sim/sim';
-import type { Agent, Facility, SimState } from '../sim/types';
+import { TICKS_PER_DAY } from '../sim/constants';
+import { worstCause } from '../sim/people';
+import { drawOf, tideAt } from '../sim/power';
+import { reachable } from '../sim/routes';
+import { isHome } from '../sim/spill';
+import { householdOf, isPerson, isShuttered, moduleById } from '../sim/tower';
+import { SHAPE, jobsOf } from '../sim/tuning';
+import { CAUSES, type Agent, type Cause, type Module, type SimState } from '../sim/types';
 import type { InspectorView, Selection } from './protocol';
 
-/** Turns a selection into plain rows, links and buttons for the inspector.
- *  Every complaint links to its cause (design pillar 4). */
-export function inspect(state: SimState, sel: Selection): InspectorView | null {
+/** The inspector opens with what is wrong, then why, then a link to the cause
+ *  (GDD design pillar 4). */
+export function inspect(s: SimState, sel: Selection): InspectorView | null {
   switch (sel.type) {
-    case 'agent': {
-      const a = state.agents[sel.id];
-      return a ? person(state, a) : null;
-    }
-    case 'facility': {
-      const f = facilityById(state, sel.id);
-      return f ? unit(state, f) : null;
-    }
-    case 'shaft':
-      return lift(state, sel.id);
-    case 'stair': {
-      const st = stairById(state, sel.id);
-      if (!st) return null;
-      return {
-        title: 'Ramp',
-        rows: [['Joins', `${deck(st.floorLow)} and ${deck(st.floorLow + 1)}`]],
-        links: [],
-        buttons: [{ label: 'Remove ramp', action: { type: 'removeStair', stairId: st.id }, disabled: false }],
-      };
-    }
+    case 'agent': { const a = s.agents[sel.id]; return a && !a.gone ? (a.crate ? crate(s, a) : person(s, a)) : null; }
+    case 'module': { const m = moduleById(s, sel.id); return m ? room(s, m) : null; }
+    case 'ramp': { const r = s.ramps.find((q) => q.id === sel.id); return r ? { title: 'Ramp', note: `Joins ${deck(r.floor)} and ${deck(r.floor + 1)}. Free to use.`, bad: false, rows: [], links: [], buttons: [{ label: 'Remove ramp', action: { type: 'removeRamp', ramp: r.id }, disabled: false }] } : null; }
+    case 'line': case 'spine': return null; // the line editor shows these
   }
 }
+const label = (m: Module): string => `${MODULE_NAMES[m.kind].toLowerCase()} on ${deck(m.floor)}`;
+const nameOfLine = (s: SimState, id: number): string => { const i = s.lines.findIndex((l) => l.id === id); return i < 0 ? 'a line that is gone' : lineName(i); };
 
-function timeOfDay(t: number): string {
-  if (t < 0) return 'Not today';
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `${two(Math.floor(t / TICKS_PER_HOUR) % 24)}:${two(Math.floor((t % TICKS_PER_HOUR) / TICKS_PER_MINUTE))}`;
+/** Where the blame for a loss lies, as a link when it still exists. */
+function blameLink(s: SimState, cause: Cause, id: number, floor: number): { label: string; to: Selection } | null {
+  if (cause === 'wait' || cause === 'late' || cause === 'crowd') return s.lines.some((l) => l.id === id) ? { label: `Go to ${nameOfLine(s, id)}, ${deck(floor)}`, to: { type: 'line', id } } : null;
+  const m = moduleById(s, id);
+  return m ? { label: `Go to the ${label(m)}`, to: { type: 'module', id: m.id } } : null;
 }
 
-const seconds = (ticks: number): string => `${Math.round(ticksToSeconds(ticks))} seconds`;
-const unitName = (f: Facility): string => (f.kind === 'lobby' && f.floor > 0 ? CONCOURSE_NAME : MODULE_NAMES[f.kind]);
-
-const DOING: Record<Agent['activity'], string> = {
-  offsite: 'Out in the city',
-  walking: 'Walking',
-  queuing: 'Waiting for a lift',
-  riding: 'In a lift',
-  climbing: 'On a ramp',
-  settled: 'Settled',
-};
-
-function person(state: SimState, a: Agent): InspectorView {
-  const home = facilityById(state, a.homeFacilityId);
-  const moving = a.activity !== 'offsite' && a.activity !== 'settled';
-  const via = a.legVia === 'shaft' ? ` by lift ${a.legViaId + 1}` : a.legVia === 'stair' ? ' by ramp' : '';
-  const causes = [
-    ['waiting', a.stressWaitToday],
-    ['noise', a.stressNoiseToday],
-    ['ramps', a.stressClimbToday],
-    ['no way through', a.stressStrandedToday],
-  ] as const;
-  const lost = causes.filter(([, v]) => v >= 0.5).map(([name, v]) => `${name} ${v.toFixed(0)}`);
-  const view: InspectorView = {
-    title: `${ROLE_NAMES[a.role]} ${a.id + 1}`,
-    rows: [
-      ['Doing', DOING[a.activity]],
-      ['Going to', moving ? `${a.intent === 'leave' ? 'the city, ' : ''}${deck(a.destFloor)}${via}` : 'Staying put'],
-      ['On', deck(a.floor)],
-      ['Patience', `${(100 - a.stress).toFixed(0)} of 100 (lowest today ${(100 - a.peakStressToday).toFixed(0)})`],
-      ['Lost today to', lost.length > 0 ? lost.join(', ') : 'Nothing much'],
-      ['Belongs to', home ? `${unitName(home)}, ${deck(home.floor)}` : 'Nowhere, leaving for good'],
-      ['Arrives', timeOfDay(a.arriveTick)],
-      ['Leaves', timeOfDay(a.leaveTick)],
-    ],
-    links: [],
-    buttons: [],
-  };
-  if (a.activity === 'queuing') view.rows.splice(1, 0, ['Waited', seconds(a.waitTicks)]);
-  if (home) view.links.push({ label: `Go to their ${unitName(home).toLowerCase()}`, to: { type: 'facility', id: home.id } });
-  const ride = a.shaftId >= 0 ? a.shaftId : a.legVia === 'shaft' ? a.legViaId : -1;
-  if (shaftById(state, ride)) view.links.push({ label: `Go to lift ${ride + 1}`, to: { type: 'shaft', id: ride } });
-  if (shaftById(state, a.worstWaitShaftId)) {
-    view.links.push({
-      label: `Worst wait today: ${seconds(a.worstWaitTicks)} for lift ${a.worstWaitShaftId + 1} on ${deck(a.worstWaitFloor)}`,
-      to: { type: 'shaft', id: a.worstWaitShaftId },
-    });
-  }
-  return view;
+const DOING: Record<Agent['goal'], string> = { none: 'Taking a moment', home: 'Going home', work: 'Going to work', meal: 'Off to eat', bath: 'Off to the baths', city: 'Heading into the city', leave: 'Leaving for good', sitin: 'Sitting in', deliver: 'On a trolley' };
+function doing(a: Agent): string {
+  if (a.act === 'away') return 'Out in the city';
+  if (a.act === 'queue') return `Waiting for a lift, ${Math.round(ticksToSeconds(a.wait))} seconds so far`;
+  if (a.act === 'stay') return a.goal === 'home' ? 'At home' : a.goal === 'work' ? 'At work' : a.goal === 'meal' ? (a.seated ? 'Eating' : 'Waiting for a seat') : a.goal === 'bath' ? (a.seated ? 'In the baths' : 'Waiting for a place in the baths') : DOING[a.goal];
+  return DOING[a.goal];
 }
-
-function unit(state: SimState, f: Facility): InspectorView {
-  const def = CATALOG[f.kind];
-  const people = state.agents.filter((a) => a.homeFacilityId === f.id).length;
-  const view: InspectorView = { title: unitName(f), rows: [['On', deck(f.floor)]], links: [], buttons: [] };
-  if (f.kind !== 'lobby') view.rows.push(['People', f.vacant ? 'Vacant' : String(people)]);
-  if (def.noiseSensitive) view.rows.push(['Noise', f.noise > 0 ? 'Loud neighbours' : 'Quiet']);
-  if (f.kind === 'hotel') view.rows.push(['Berth', f.dirty ? 'Needs cleaning' : 'Clean']);
-  if (tracksSatisfaction(def)) {
-    view.rows.push(['Satisfaction', `${f.satisfaction.toFixed(0)} of 100`]);
-    const complaints = unitComplaints(state, f.id).slice(0, 3);
-    if (complaints.length === 0) view.rows.push(['Complaints', 'None']);
-    for (const c of complaints) {
-      if (c.cause === 'elevator waits' && c.shaftId !== undefined) {
-        view.links.push({
-          label: `Waited about ${c.waitSec} seconds for lift ${c.shaftId + 1} on ${deck(c.floor ?? 0)}, ${c.bucket}`,
-          to: { type: 'shaft', id: c.shaftId },
-        });
-      } else if (c.cause === 'noise' && c.emitterFacilityId !== undefined) {
-        const source = facilityById(state, c.emitterFacilityId);
-        view.links.push({
-          label: `Kept awake by the ${source ? unitName(source).toLowerCase() : 'neighbour'} nearby`,
-          to: { type: 'facility', id: c.emitterFacilityId },
-        });
-      } else if (c.cause === 'no route') {
-        view.rows.push(['No way to get here', `People are stuck on ${deck(c.floor ?? 0)}`]);
-      } else {
-        view.rows.push(['Complaint', c.cause]);
-      }
-    }
-  }
-  if (f.soldFor > 0) view.rows.push(['Rehousing cost', glim(f.soldFor)]);
-  if (f.kind !== 'lobby' || f.floor > 0) {
-    view.buttons.push({
-      label: `Remove ${unitName(f).toLowerCase()}`,
-      action: { type: 'demolishFacility', facilityId: f.id },
-      disabled: state.cash < f.soldFor,
-    });
-  }
-  return view;
-}
-
-function lift(state: SimState, id: number): InspectorView | null {
-  const shaft = shaftById(state, id);
-  if (!shaft) return null;
-  let waiting = 0;
-  for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
-    waiting += (shaft.queueUp[f]?.length ?? 0) + (shaft.queueDown[f]?.length ?? 0);
-  }
+function person(s: SimState, a: Agent): InspectorView {
+  const home = moduleById(s, a.home), job = moduleById(s, a.work), worst = worstCause(a), cause = CAUSES[worst];
+  const lost = CAUSES.map((c, i) => [c, a.lost[i]] as const).filter(([, v]) => v >= 1).sort((p, q) => q[1] - p[1]);
+  const links: InspectorView['links'] = [];
+  for (const [c] of lost.slice(0, 2)) { const i = CAUSES.indexOf(c), to = blameLink(s, c, a.blame[i], a.blameFloor[i]); if (to && !links.some((l) => l.label === to.label)) links.push(to); }
+  if (home) links.push({ label: `Go to their ${label(home)}`, to: { type: 'module', id: home.id } });
+  if (job && job !== home) links.push({ label: `Go to their work, ${label(job)}`, to: { type: 'module', id: job.id } });
+  const stuck = a.act === 'walk' && a.via === 'none' && a.lost[1] > 0 && a.floor !== a.dest;
   return {
-    title: `${LIFT_NAMES[shaft.type]} ${shaft.id + 1}`,
+    title: personName(s, a),
+    note: stuck ? `Stuck on ${deck(a.floor)}. There is no lift or ramp to ${deck(a.dest)}.` : cause ? `Worn down today by ${CAUSE_NAMES[cause]}.` : a.patience >= 70 ? 'Getting on fine.' : 'Tired, but nothing went wrong today.',
+    bad: stuck || a.patience < 40,
     rows: [
-      ['Runs', `${shaft.type === 'express' ? 'Halls and concourses only, ' : ''}${deck(shaft.lowFloor)} to ${deck(shaft.highFloor)}`],
-      ['Cabs', String(shaft.cars.length)],
-      ['Riding', String(shaft.cars.reduce((n, c) => n + c.passengers.length, 0))],
-      ['Waiting', String(waiting)],
-      [
-        'Average wait today',
-        shaft.boardedToday > 0
-          ? `${ticksToSeconds(shaft.waitTicksToday / shaft.boardedToday).toFixed(1)} seconds, ${shaft.boardedToday} riders`
-          : 'Nobody yet',
-      ],
+      ['Doing', doing(a)], ['Patience', `${Math.round(a.patience)} of 100`],
+      ...lost.slice(0, 4).map(([c, v]): [string, string] => [sentence(CAUSE_NAMES[c]), `−${Math.round(v)}`]),
+      ['Community', COMMUNITY_NAMES[a.community]], ['Lives', home ? sentence(deck(home.floor)) : 'Across the water'], ['Works', job ? `${MODULE_NAMES[job.kind]}, ${SHIFT_NAMES[a.shift].toLowerCase()}` : 'In the city'],
     ],
-    links: [],
-    buttons: [
-      {
-        label: `Add cab, ${glim(state.tuning.carCost)}`,
-        action: { type: 'addCar', shaftId: id },
-        disabled: shaft.cars.length >= MAX_CARS_PER_SHAFT || state.cash < state.tuning.carCost,
-      },
-      { label: 'Remove cab', action: { type: 'removeCar', shaftId: id }, disabled: shaft.cars.length <= 1 },
-      { label: 'Remove lift', action: { type: 'removeShaft', shaftId: id }, disabled: state.shafts.length <= 1 },
-    ],
+    links, buttons: [],
   };
+}
+function crate(s: SimState, a: Agent): InspectorView {
+  const to = moduleById(s, a.place);
+  return {
+    title: 'Crate of Parts', bad: false, note: 'Weighs as much as five people. Coming down, it gives charge back.',
+    rows: [['On', sentence(deck(a.floor))], ['Bound for', to ? MODULE_NAMES[to.kind] : 'Nowhere']], links: to ? [{ label: `Go to the ${label(to)}`, to: { type: 'module', id: to.id } }] : [], buttons: [],
+  };
+}
+
+function room(s: SimState, m: Module): InspectorView {
+  const t = s.tuning, n = t.modules[m.kind], rows: InspectorView['rows'] = [], links: InspectorView['links'] = [], buttons: InspectorView['buttons'] = [], wrong: string[] = [], w = m.spill;
+  const blame = (id: number, text: (from: string) => string) => {
+    const from = moduleById(s, id);
+    if (!from) return;
+    wrong.push(text(label(from)));
+    if (from !== m && !links.some((l) => l.to.id === from.id)) links.push({ label: `Go to the ${label(from)}`, to: { type: 'module', id: from.id } });
+  };
+  const home = isHome(m), house = home ? householdOf(s, m) : [], crew = jobsOf(m.kind) > 0 ? s.agents.filter((a) => isPerson(a) && a.work === m.id) : [];
+  const cut = m.kind !== 'crown' && !reachable(s, m.floor, m.x);
+  if (cut) wrong.push('Nobody can reach it. It needs a lift stop or a ramp on this deck.');
+  if (s.seized?.floor === m.floor) wrong.push('Meridian Grid holds this deck and takes what it earns.');
+  if (isShuttered(s, m)) wrong.push(m.kind === 'tap' ? 'Sealed against high water, and still working.' : 'Shuttered until the water drops.');
+  else if (m.dark) wrong.push('No power. The tower is using more charge than it can get.');
+  if (home || jobsOf(m.kind) > 0) blame(w.leakFrom, (f) => (w.leakFrom === m.id ? 'It is worn enough to leak.' : `Water is dripping in from the ${f}.`));
+  if (home && w.heat > 0) blame(w.heatFrom, (f) => `Too hot to sleep. The heat rises from the ${f}.`);
+  if (home && w.noise > 0) blame(w.noiseFrom, (f) => `Noise carries along the deck from the ${f}.`);
+  if (home && w.glow > 0) blame(w.glowFrom, (f) => `The sign of the ${f} shines in all evening.`);
+  if (SHAPE[m.kind].needs > 0 && !cut && !m.open && !m.dark && !isShuttered(s, m)) wrong.push(crew.length === 0 ? 'Closed. It has no crew yet.' : `Closed for now. It opens with ${plural(SHAPE[m.kind].needs, 'crew member')} inside.`);
+  if (m.turnedAway > 0) wrong.push(`${sentence(plural(m.turnedAway, 'person', 'people'))} gave up waiting for a seat today.`);
+  if (m.kind === 'bathhouse' && w.heat === 0) wrong.push('Heating its own water. A fabricator one or two decks below would do that for free.');
+
+  if (home) {
+    rows.push(['Lived in by', house.length > 0 ? `${plural(house.length, 'person', 'people')}, ${COMMUNITY_NAMES[house[0].community]}` : cut ? 'Nobody' : 'A boat is on its way']);
+    if (house.length > 0) rows.push(['Average patience', `${Math.round(house.reduce((q, a) => q + a.patience, 0) / house.length)} of 100`]);
+    const low = [...house].sort((a, b) => a.patience - b.patience)[0];
+    if (low && low.patience < 70) links.unshift({ label: `Meet ${personName(s, low)}, patience ${Math.round(low.patience)}`, to: { type: 'agent', id: low.id } });
+  }
+  if (jobsOf(m.kind) > 0) rows.push(['Crew', `${crew.length} of ${jobsOf(m.kind)}, ${crew.filter((a) => a.act === 'stay' && a.goal === 'work').length} here now`]);
+  if (n.seats > 0) rows.push(['Seats taken', `${m.guests} of ${n.seats}`], ['Visits today', `${m.visits}, ${glim(m.takings)}`]);
+  if (n.pay > 0) rows.push(['Paid at dawn', `${m.lastPaid} of ${n.pay} glim`]);
+  if (n.pay > 0 && payText(m)) rows.push(['Because', payText(m)]);
+  if (m.kind === 'hall') {
+    rows.push(['Parts in store', String(s.parts)], ['Kept back from sale', String(s.reserve)]);
+    buttons.push({ label: 'Keep 20 more Parts', action: { type: 'reserve', parts: s.reserve + 20 }, disabled: false }, { label: 'Sell every spare Part', action: { type: 'reserve', parts: 0 }, disabled: s.reserve === 0 });
+  }
+  if (m.kind === 'crown') rows.push(['Parts fitted', `${m.parts} of ${t.crownParts}`]);
+  if (m.kind === 'turbine') rows.push(['Making now', `${Math.round(t.turbineCharge * tideAt(s) * (m.condition < 30 ? 0.5 : 1))} charge a day`]);
+  if (m.kind === 'tap') rows.push(['Can buy', `${t.tapCharge} charge a day`]);
+  if (m.kind === 'battery') rows.push(['All vaults hold', `${Math.round(s.power.stored)} charge`]);
+  if (n.charge > 0) rows.push(['Uses', `${Math.round(drawOf(s, m))} charge a day`]);
+  if (m.kind !== 'hall' && m.kind !== 'crown') {
+    rows.push(['Condition', `${Math.round(m.condition)} of 100`]);
+    if (SHAPE[m.kind].crew[0] > 0) for (const [bell, text] of [[-1, 'earlier'], [0, 'on time'], [1, 'later']] as const) if (m.bell !== bell) buttons.push({ label: bell === 0 ? 'Ring its shift bell on time' : `Ring its shift bell 15 seconds ${text}`, action: { type: 'bell', module: m.id, bell }, disabled: false });
+    if (m.condition < 90) buttons.push({ label: s.parts >= MEND_PARTS ? 'Mend it with 1 crate of Parts' : `Mend it for ${MEND_GLIM} glim`, action: { type: 'mend', module: m.id }, disabled: s.parts < MEND_PARTS && s.cash < MEND_GLIM });
+    if (n.charge > 0) buttons.push({ label: m.shedFirst ? 'Keep it lit with the rest' : 'Let it go dark first', action: { type: 'shed', module: m.id, first: !m.shedFirst }, disabled: false });
+    const owed = rehousing(s, m), back = s.tick - m.builtTick <= TICKS_PER_DAY ? Math.round(m.cost * t.refund) : 0;
+    buttons.push({ label: owed > 0 ? `Remove, rehousing costs ${owed} glim` : back > 0 ? `Remove, returns ${back} glim` : 'Remove', action: { type: 'remove', module: m.id }, disabled: owed > s.cash + back });
+  }
+  const bad = wrong.length > 0 && !(wrong.length === 1 && /Closed|Heating|Sealed/.test(wrong[0]));
+  return { title: `${MODULE_NAMES[m.kind]}, ${deck(m.floor)}`, note: wrong.length > 0 ? wrong.slice(0, 3).join(' ') : 'All is well here.', bad, rows, links: links.slice(0, 4), buttons };
 }

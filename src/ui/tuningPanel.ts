@@ -1,11 +1,9 @@
 import { MODULE_NAMES } from '../names';
-import { CATALOG } from '../sim/catalog';
-import { FACILITY_KINDS, FACILITY_TUNING_FIELDS, TUNING_FIELDS, diffFromDefaults, validateTuningPatch } from '../sim/sim';
-import type { Tuning, TuningPatch } from '../sim/sim';
+import { MODULE_FIELDS, MODULE_KINDS, TUNING_FIELDS, diffFromDefaults, validateTuningPatch, type Tuning, type TuningPatch } from '../sim/tuning';
 import { el } from './dom';
 
 /** Playtest numbers saved for every new game. Saved towers carry their own. */
-const KEY = 'cloudscraper-tuning-defaults';
+const KEY = 'rise-tuning-defaults';
 
 export function savedTuning(): TuningPatch | undefined {
   try {
@@ -20,7 +18,7 @@ export function savedTuning(): TuningPatch | undefined {
 
 const valueAt = (t: Tuning, path: string): number => path.split('.').reduce<unknown>((v, k) => (v as Record<string, unknown>)[k], t) as number;
 
-/** Edits go through the setTuning action, so they are logged and replay exactly. */
+/** Edits go through the tune action, so they are logged and replay exactly. */
 export function renderTuning(panel: HTMLElement, tuning: Tuning, apply: (patch: TuningPatch) => void, close: () => void): void {
   const field = (path: string, label: string): HTMLInputElement => {
     const input = el('input', { type: 'number', step: 'any', value: String(valueAt(tuning, path)), ariaLabel: label });
@@ -47,17 +45,17 @@ export function renderTuning(panel: HTMLElement, tuning: Tuning, apply: (patch: 
     if (!groups.has(def.group)) groups.set(def.group, []);
     groups.get(def.group)!.push(el('label', {}, def.label, field(def.key, def.label)));
   }
-  const table = el('table', {}, el('tr', {}, el('th'), ...FACILITY_TUNING_FIELDS.map((f) => el('th', { textContent: f.label }))));
-  for (const kind of FACILITY_KINDS) {
-    if (!CATALOG[kind].buildable && kind !== 'lobby') continue;
-    table.append(el('tr', {}, el('th', { textContent: MODULE_NAMES[kind] }), ...FACILITY_TUNING_FIELDS.map((f) => el('td', {}, field(`facilities.${kind}.${f.key}`, `${MODULE_NAMES[kind]} ${f.label}`)))));
+  const table = el('table', {}, el('tr', {}, el('th'), ...MODULE_FIELDS.map((f) => el('th', { textContent: f.label }))));
+  for (const kind of MODULE_KINDS) {
+    if (kind === 'crown') continue;
+    table.append(el('tr', {}, el('th', { textContent: MODULE_NAMES[kind] }), ...MODULE_FIELDS.map((f) => el('td', {}, field(`modules.${kind}.${f.key}`, `${MODULE_NAMES[kind]} ${f.label}`)))));
   }
 
   const store = (write: () => void, done: string) => {
     try { write(); msg.textContent = done; } catch { msg.textContent = 'This browser will not keep settings.'; }
   };
   panel.replaceChildren(
-    el('div', { className: 'head' }, el('h2', { textContent: 'Tuning' }), el('button', { type: 'button', textContent: 'Close', onclick: close })),
+    el('div', { className: 'head' }, el('h2', { textContent: 'Playtest numbers' }), el('button', { type: 'button', textContent: 'Close', onclick: close })),
     ...[...groups].flatMap(([name, rows]) => [el('h3', { textContent: name }), ...rows]),
     el('h3', { textContent: 'Modules' }),
     el('div', { className: 'grid' }, table),

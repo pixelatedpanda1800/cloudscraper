@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { loadNewest, saveLocal } from '../persist';
+import { loadLocal, saveLocal } from '../persist';
 import type { FromSim, ToSim } from './protocol';
 import { SimHost } from './simHost';
 
@@ -12,7 +12,7 @@ function post(msg: FromSim): void {
   scope.postMessage(msg, transfer);
 }
 
-const host = new SimHost(post, { save: saveLocal, loadNewest });
+const host = new SimHost(post, { save: saveLocal, load: loadLocal });
 scope.onmessage = (e: MessageEvent<ToSim>) => host.handle(e.data);
 
 let last = performance.now();
