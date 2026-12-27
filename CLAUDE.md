@@ -4,7 +4,9 @@ An original cyberpunk tower management game for the browser. "Rise from the Sump
 
 **This is an original game, not a remake.** New modules, events and rules must come from this game's own world (GDD §16, originality rules). Do not add content because an older tower game had it.
 
-**Read first:** `docs/project-plan.md` (current status and decisions), then `docs/game-design-document.md` (the approved spec; §17 maps today's code to the new design). `docs/archive/` and `docs/simtower-research-brief.md` are history, not guidance. GitHub: `pixelatedpanda1800/cloudscraper` (was publicly visible when checked on 2026-12-27; confirm visibility before pushing).
+**Read first:** `docs/project-plan.md` (current status and decisions), then `docs/game-design-document.md` (the approved spec; §17 maps today's code to the new design). `docs/archive/` and `docs/simtower-research-brief.md` are history, not guidance. GitHub: `pixelatedpanda1800/cloudscraper`.
+
+**This repository is public.** Keep personal details out of files and commit messages: real names, email addresses, computer names, home folder paths, and links to private Claude pages or sessions. Commit as `pixelatedpanda1800` with its GitHub no-reply address.
 
 ## Current status
 
