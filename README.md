@@ -1,29 +1,21 @@
-# CloudScraper
+# Rise from the Sump
 
-A modern web-based spiritual successor to SimTower. Build a living skyscraper to the clouds and keep thousands of simulated people happy by mastering the flow of the building.
+An original cyberpunk tower management game for the browser. Grow a neon tower out of a drowned city, through smog and rain, until it breaks into sunlight. *Working title; the repository and folder still use older names.*
 
-- **Platform:** desktop browser (TypeScript + PixiJS v8)
-- **Model:** one-time purchase (Paddle), server-authoritative saves
-- **Status:** pre-development — design phase complete
+- **Platform:** desktop browser (TypeScript; moving from a 2D canvas to three.js)
+- **Model:** one-time purchase, with server-held saves planned
+- **Status:** playable simulation prototype. The version 1 design was approved on 27 December 2026 and is not built yet
 
 ## Documentation
 
-- [Game Design Document](docs/game-design-document.md)
-- [SimTower Deep Research Brief](docs/simtower-research-brief.md)
+- [Game design document](docs/game-design-document.md)
+- [Project plan and status](docs/project-plan.md)
+- [Earlier design (v1.1)](docs/archive/game-design-document-v1.1.md) and [research brief](docs/simtower-research-brief.md), kept for history
 
-## Planned structure
+## Commands
 
-```
-client/   TypeScript + PixiJS v8 game client (sim core in a Web Worker)
-server/   Node.js/TypeScript API — auth, entitlements, saves (PostgreSQL)
-shared/   Deterministic simulation module shared by client and server
-docs/     Design documents
-```
-
-## Roadmap
-
-M0 sim core → M1 vertical slice → M2 full star ladder → M3 platform (accounts/payments/saves) → M4 beta → launch. See GDD §14.
+`npm run dev`, `npm test`, `npm run build`, `npm run sim:bench`
 
 ---
 
-© 2026 pixelatedpanda1800. All rights reserved. Not affiliated with EA or the SimTower trademark.
+© 2026 pixelatedpanda1800. All rights reserved.

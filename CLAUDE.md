@@ -1,8 +1,10 @@
-# CloudScraper — project context
+# Rise from the Sump: project context
 
-A web-based spiritual successor to SimTower (working title CloudScraper; folder named SimTower for historical reasons — never use "SimTower" in shipped names/art, it's an EA trademark).
+An original cyberpunk tower management game for the browser. "Rise from the Sump" is the working title (chosen 2026-12-27, may change). The folder (SimTower) and repository (cloudscraper) keep older names for historical reasons. Never use "SimTower" or "CloudScraper" in shipped names or art.
 
-**Read first:** `docs/project-plan.md` (current status, remaining work, decisions log — the source of truth for where the project stands), then `docs/game-design-document.md` (the spec — §16 has the decisions log) and `docs/simtower-research-brief.md` (why each design decision was made). GitHub: `pixelatedpanda1800/cloudscraper` (private).
+**This is an original game, not a remake.** New modules, events and rules must come from this game's own world (GDD §16, originality rules). Do not add content because an older tower game had it.
+
+**Read first:** `docs/project-plan.md` (current status and decisions), then `docs/game-design-document.md` (the approved spec; §17 maps today's code to the new design). `docs/archive/` and `docs/simtower-research-brief.md` are history, not guidance. GitHub: `pixelatedpanda1800/cloudscraper` (was publicly visible when checked on 2026-12-27; confirm visibility before pushing).
 
 ## Current status
 
@@ -12,7 +14,7 @@ See **`docs/project-plan.md`** — it is updated with every commit and always re
 
 1. **Determinism is sacred.** All sim state is plain JSON data in `SimState`. No `Math.random()`, no `Date`, no wall-clock anywhere in `src/sim/` — randomness via seeded `rng.ts` (`nextFloat`) or order-independent `hashJitter` for per-agent daily values. Fixed iteration order (agents then shafts, by index). The determinism tests (`tests/determinism.test.ts`) must always pass; if a change breaks replay identity, the change is wrong.
 2. **All mutations from outside the tick loop go through `applyAction`** (`src/sim/actions.ts`) and get recorded in an action log. Snapshot + action-log replay is the future server-save mechanism (GDD §12) — `runWithLog` proves it.
-3. **One timebase:** 20 ticks/sec at 1×; 1 sim-day = 7200 ticks (`constants.ts`). 1 tick = 0.6 sim-seconds. Sim speed multipliers change tick *rate*, never tick *size*.
+3. **One timebase:** 20 ticks/sec at 1×; 1 sim-day = 7200 ticks (`constants.ts`). 1 tick = 0.05 real seconds at 1×. Sim speed multipliers change tick *rate*, never tick *size*.
 4. **Sim and render stay separated.** `src/sim/` must never import from `src/render/` or touch the DOM — it will move into a Web Worker (M2) and run on the server for validation (M3).
 
 ## Layout
@@ -33,7 +35,12 @@ TypeScript strict; no classes in sim state (plain data + functions); per-facilit
 
 ## Design guardrails from the GDD
 
-- Stress is the single legibility currency; individual visible sims are the emotional core — never aggregate them away.
-- Elevators (GDD §7): three types — standard (intra-zone, ≤30 floors), service (staff/housekeeping only), express (full height, stops only at lobby floors = ground + sky lobbies every 15). Player places each at a chosen x via `placeShaft`; span is derived from the lobby zone (or full height for express). Placement rules — min horizontal spacing, per-zone count, express count, height cap — all live in `state.tuning`. Per the "no hard count cap" guardrail, the count caps default high and act as a tunable safety limit; the real constraints are cost + spacing + rentable space. 8 cars/shaft max is faithful and stays.
-- Every complaint/metric must be inspectable to its cause (Inspector pattern).
-- Pacing rule: player affords something meaningful every 5–10 min at 1×.
+The code still implements the older design in places (elevator types, sky lobbies, star gate, quarterly rent). Replace those following GDD §17; do not extend them.
+
+- Every person stays individually simulated and visible. Patience (100 minus the code's stress value) shows through posture, pace and an icon, never by recolouring people (GDD §5).
+- Every complaint, shortage or outage must be inspectable to its cause.
+- What goes down pays for what goes up: lifts spend charge climbing and return some descending loaded (GDD §7).
+- Players draw lift lines on spines and choose their own interchanges. Cabs are limited by a spine's draw limit, not a fixed count (GDD §7).
+- Progress comes from charters testing Power, Flow and Trust. Population is never a goal (GDD §6).
+- Show waits and trips in real seconds at 1× everywhere (20 ticks = 1 second), never in game-clock minutes (GDD §3.4).
+- Pacing rule: the player can afford something meaningful every 5 minutes at 1×.
