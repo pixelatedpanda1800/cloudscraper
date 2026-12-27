@@ -4,7 +4,7 @@ import { CATALOG } from './catalog';
 import { enqueueAgent } from './elevator';
 import { hashJitter } from './rng';
 import { facilityById, lobbyFloors, shaftById, stairById } from './tower';
-import type { Agent, ElevatorShaft, Facility, SimState } from './types';
+import type { Agent, ElevatorShaft, Facility, SimState, Stair } from './types';
 import type { AgentRole } from './types';
 
 /** Gameplay numbers (speeds, stress rates, probabilities, prices) come from
@@ -18,7 +18,8 @@ export function canUseServiceShaft(role: AgentRole): boolean {
 
 /** The floor an express shaft would carry a rider to: the lobby floor within
  *  the shaft's span nearest the destination, in the destination's direction.
- *  -1 if none (express connects only lobby floors, GDD §7). */
+ *  -1 if none ends strictly closer to the destination than `from` — riding
+ *  past it to a farther lobby would just bounce the rider back and forth. */
 function expressStop(lobbies: number[], sh: ElevatorShaft, from: number, dest: number): number {
   let best = -1;
   for (const lf of lobbies) {
@@ -27,7 +28,55 @@ function expressStop(lobbies: number[], sh: ElevatorShaft, from: number, dest: n
       if (best < 0 || Math.abs(dest - lf) < Math.abs(dest - best)) best = lf;
     }
   }
-  return best;
+  return best >= 0 && Math.abs(dest - best) < Math.abs(dest - from) ? best : -1;
+}
+
+/** The floor a stair flight would take someone to on the way to `dest`, or -1. */
+function stairLegEnd(st: Stair, from: number, dest: number): number {
+  if (dest > from && st.floorLow === from) return from + 1;
+  if (dest < from && st.floorLow === from - 1) return from - 1;
+  return -1;
+}
+
+/** The floor `sh` would carry this role to on the way to `dest`, or -1 when it
+ *  can't bring them closer. `lobbies` is only needed for express shafts. */
+function shaftLegEnd(
+  sh: ElevatorShaft,
+  role: AgentRole,
+  lobbies: number[] | null,
+  from: number,
+  dest: number,
+): number {
+  if (sh.type === 'service' && !canUseServiceShaft(role)) return -1;
+  if (from < sh.lowFloor || from > sh.highFloor) return -1;
+  if (sh.type === 'express') {
+    if (!lobbies || !lobbies.includes(from)) return -1; // board express only at a lobby
+    return expressStop(lobbies, sh, from, dest);
+  }
+  const to = Math.max(sh.lowFloor, Math.min(sh.highFloor, dest));
+  return to === from ? -1 : to;
+}
+
+/** Can someone of `role` get from the street to `floor`? Follows exactly the
+ *  legs planNextLeg may choose (each ends strictly closer), so "reachable"
+ *  means the same thing to the economy as to the people walking. */
+export function canReachFloor(state: SimState, role: AgentRole, floor: number): boolean {
+  const lobbies = state.shafts.some((s) => s.type === 'express') ? lobbyFloors(state) : null;
+  const seen = new Set<number>([0]);
+  const open = [0];
+  while (open.length > 0) {
+    const from = open.pop()!;
+    if (from === floor) return true;
+    const visit = (to: number) => {
+      if (to >= 0 && !seen.has(to)) {
+        seen.add(to);
+        open.push(to);
+      }
+    };
+    for (const st of state.stairs) visit(stairLegEnd(st, from, floor));
+    for (const sh of state.shafts) visit(shaftLegEnd(sh, role, lobbies, from, floor));
+  }
+  return false;
 }
 
 /** Reset an agent's current leg so the walking logic re-plans it. */
@@ -66,43 +115,59 @@ export function removeFromTransit(state: SimState, agent: Agent): void {
   clearLeg(agent);
 }
 
+/** A person who has not entered the tower yet. */
+export function newAgent(id: number, role: AgentRole, homeFacilityId: number): Agent {
+  return {
+    id,
+    role,
+    homeFacilityId,
+    activity: 'offsite',
+    floor: 0,
+    x: 0,
+    targetX: 0,
+    destFloor: 0,
+    intent: 'none',
+    shaftId: -1,
+    legVia: 'none',
+    legViaId: -1,
+    legFloor: -1,
+    climbTicksLeft: 0,
+    visitFacilityId: -1,
+    stressWaitToday: 0,
+    stressNoiseToday: 0,
+    stressClimbToday: 0,
+    stressStrandedToday: 0,
+    peakStressToday: 0,
+    worstWaitTicks: 0,
+    worstWaitShaftId: -1,
+    worstWaitFloor: -1,
+    worstWaitTod: -1,
+    stress: 0,
+    waitTicks: 0,
+    arriveTick: -1,
+    lunchTick: -1,
+    leaveTick: -1,
+  };
+}
+
 /** Move the kind's tuned tenant count into a facility (placement or re-let).
- *  Agents are appended, never recycled: agent id === array index, always. */
+ *  Slots of former tenants who have left the building are reused, lowest
+ *  first, so churn never grows the state; otherwise agents are appended.
+ *  Either way agent id === array index, always. An offsite agent holds no
+ *  queue, car, or cleaning job, so nothing else refers to a reused id. */
 export function spawnTenants(state: SimState, facility: Facility): void {
   const workers = state.tuning.facilities[facility.kind].workers;
   const role = CATALOG[facility.kind].workerRole;
   if (!role) return;
+  let slot = 0;
   for (let w = 0; w < workers; w++) {
-    state.agents.push({
-      id: state.agents.length,
-      role,
-      homeFacilityId: facility.id,
-      activity: 'offsite',
-      floor: 0,
-      x: 0,
-      targetX: 0,
-      destFloor: 0,
-      intent: 'none',
-      shaftId: -1,
-      legVia: 'none',
-      legViaId: -1,
-      legFloor: -1,
-      climbTicksLeft: 0,
-      visitFacilityId: -1,
-      stressWaitToday: 0,
-      stressNoiseToday: 0,
-      stressClimbToday: 0,
-      peakStressToday: 0,
-      worstWaitTicks: 0,
-      worstWaitShaftId: -1,
-      worstWaitFloor: -1,
-      worstWaitTod: -1,
-      stress: 0,
-      waitTicks: 0,
-      arriveTick: -1,
-      lunchTick: -1,
-      leaveTick: -1,
-    });
+    while (
+      slot < state.agents.length &&
+      (state.agents[slot].homeFacilityId >= 0 || state.agents[slot].activity !== 'offsite')
+    ) {
+      slot++;
+    }
+    state.agents[slot] = newAgent(slot, role, facility.id);
   }
 }
 
@@ -315,10 +380,8 @@ function planNextLeg(state: SimState, agent: Agent): void {
   let legFloor = -1;
 
   for (const st of state.stairs) {
-    let to: number;
-    if (dest > from && st.floorLow === from) to = from + 1;
-    else if (dest < from && st.floorLow === from - 1) to = from - 1;
-    else continue;
+    const to = stairLegEnd(st, from, dest);
+    if (to < 0) continue;
     const cost =
       Math.abs(agent.x - st.x) / t.walkSpeed +
       t.stairClimbTicks +
@@ -336,17 +399,8 @@ function planNextLeg(state: SimState, agent: Agent): void {
   const lobbies = state.shafts.some((s) => s.type === 'express') ? lobbyFloors(state) : null;
 
   for (const sh of state.shafts) {
-    if (sh.type === 'service' && !canUseServiceShaft(agent.role)) continue;
-    if (from < sh.lowFloor || from > sh.highFloor) continue;
-    let to: number;
-    if (sh.type === 'express') {
-      if (!lobbies || !lobbies.includes(from)) continue; // board express only at a lobby
-      to = expressStop(lobbies, sh, from, dest);
-      if (to < 0) continue;
-    } else {
-      to = Math.max(sh.lowFloor, Math.min(sh.highFloor, dest));
-    }
-    if (to === from) continue; // this shaft can't move us closer
+    const to = shaftLegEnd(sh, agent.role, lobbies, from, dest);
+    if (to < 0) continue; // this shaft can't move us closer
     const queue = to > from ? sh.queueUp[from] : sh.queueDown[from];
     const waiting = queue.length + inboundFor(state)[sh.id * state.floors + from];
     const rideSpeed = sh.type === 'express' ? t.elevatorSpeed * t.expressSpeedMultiplier : t.elevatorSpeed;
@@ -473,7 +527,10 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
         // Mid-trip: head for the current leg's stair or shaft, planning one if needed.
         if (agent.legVia === 'none') {
           planNextLeg(state, agent);
-          if (agent.legVia === 'none') break; // dead-end floor; retry next tick
+          if (agent.legVia === 'none') {
+            strand(state, agent, tod, workday); // dead-end floor; retry next tick
+            break;
+          }
         }
         const viaX =
           agent.legVia === 'shaft'
@@ -608,6 +665,26 @@ export function tickAgent(state: SimState, agent: Agent, tod: number, day: numbe
       }
       break;
     }
+  }
+}
+
+/** One tick of standing on a floor with no way onward. It frays people exactly
+ *  like waiting in a queue does (design doc §5.1), and once the reason for the
+ *  trip has passed they give up on getting in and go home. */
+function strand(state: SimState, agent: Agent, tod: number, workday: boolean): void {
+  agent.stress = Math.min(STRESS_MAX, agent.stress + state.tuning.stressPerWaitTick);
+  agent.stressStrandedToday += state.tuning.stressPerWaitTick;
+  if (agent.intent !== 'work') return;
+  const worker = agent.role !== 'resident' && agent.role !== 'hotelGuest';
+  const tooLate = worker
+    ? (agent.role === 'officeWorker' && !workday) || tod >= agent.leaveTick
+    : agent.leaveTick >= 0 && tod >= agent.leaveTick && (agent.arriveTick < 0 || tod < agent.arriveTick);
+  if (!tooLate) return;
+  if (agent.floor === 0) {
+    agent.activity = 'offsite';
+    agent.intent = 'none';
+  } else {
+    planTrip(agent, 0, 'leave', 100);
   }
 }
 

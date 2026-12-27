@@ -30,7 +30,7 @@ describe('1★ content: condos, fast food, noise', () => {
     for (const r of residents) expect(r.activity).toBe('settled');
   });
 
-  it('condo sale: $150k lands at the next midnight, and a sold unit refunds nothing', () => {
+  it('condo sale: $150k lands at the next midnight, and demolishing a sold unit pays the owners back', () => {
     const s = buildScenario(OPTS);
     applyAction(s, { type: 'placeFacility', kind: 'condo', floor: 2, x: 200 });
     const condo = s.facilities[s.facilities.length - 1];
@@ -40,10 +40,10 @@ describe('1★ content: condos, fast food, noise', () => {
     run(s, at(1, 1) - s.tick); // past midnight
     expect(facilityById(s, condo.id)!.sold).toBe(true);
     expect(s.cash).toBe(STARTING_CASH - CATALOG.condo.cost + CATALOG.condo.salePrice);
-    // The sale consumed the developer's stake: demolishing refunds $0.
+    // Demolishing refunds nothing and rehouses the owners at the sale price.
     const cashBefore = s.cash;
     expect(applyAction(s, { type: 'demolishFacility', facilityId: condo.id })).toBe(true);
-    expect(s.cash).toBe(cashBefore);
+    expect(s.cash).toBe(cashBefore - CATALOG.condo.salePrice);
   });
 
   it('fast food: staffed all week, and lunching workers spend money there', () => {

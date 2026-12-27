@@ -61,7 +61,7 @@ describe('stress → satisfaction → consequences (GDD §5)', () => {
     expect(c).not.toBeNull();
     expect(c!.cause).toBe('elevator waits');
     expect(c!.shaftId).toBe(0);
-    expect(c!.waitSec!).toBeGreaterThan(60);
+    expect(c!.waitSec!).toBeGreaterThan(5); // real seconds at 1×
     expect(c!.bucket).toBe('mornings');
   });
 

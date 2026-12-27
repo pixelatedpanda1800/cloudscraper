@@ -1,5 +1,6 @@
 import { CATALOG } from './catalog';
 import { LOT_WIDTH, MAX_SPAN_FLOORS } from './constants';
+import { newAgent } from './agents';
 import { createRng } from './rng';
 import { applyTuningPatch, defaultTuning, validateTuningPatch } from './tuning';
 import type { TuningPatch } from './tuning';
@@ -35,6 +36,7 @@ export function buildScenario(opts: ScenarioOptions): SimState {
     builtTick: 0,
     cost: 0,
     sold: false,
+    soldFor: 0,
     noise: 0,
     satisfaction: tuning.satInitial,
     lowSatQuarters: 0,
@@ -94,36 +96,7 @@ export function buildScenario(opts: ScenarioOptions): SimState {
       const facility: Facility = { id: fid++, kind: 'office', floor: f, x, width: office.width, ...baseUnit };
       facilities.push(facility);
       for (let w = 0; w < tuning.facilities.office.workers; w++) {
-        agents.push({
-          id: aid++,
-          role: office.workerRole!,
-          homeFacilityId: facility.id,
-          activity: 'offsite',
-          floor: 0,
-          x: 0,
-          targetX: 0,
-          destFloor: 0,
-          intent: 'none',
-          shaftId: -1,
-          legVia: 'none' as const,
-          legViaId: -1,
-          legFloor: -1,
-          climbTicksLeft: 0,
-          visitFacilityId: -1,
-          stressWaitToday: 0,
-          stressNoiseToday: 0,
-          stressClimbToday: 0,
-          peakStressToday: 0,
-          worstWaitTicks: 0,
-          worstWaitShaftId: -1,
-          worstWaitFloor: -1,
-          worstWaitTod: -1,
-          stress: 0,
-          waitTicks: 0,
-          arriveTick: -1,
-          lunchTick: -1,
-          leaveTick: -1,
-        });
+        agents.push(newAgent(aid++, office.workerRole!, facility.id));
       }
     }
   }

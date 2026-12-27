@@ -1,4 +1,4 @@
-import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from './constants';
+import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE, TICKS_PER_SECOND } from './constants';
 import type { SimClock } from './types';
 
 /** Sim starts at 06:00 on day 0 (a Monday). Days 5,6 of each week are the weekend. */
@@ -20,4 +20,10 @@ export function tickOfDay(tick: number): number {
 
 export function dayOf(tick: number): number {
   return Math.floor((tick + START_OFFSET) / TICKS_PER_DAY);
+}
+
+/** The one conversion for showing a wait or trip to the player: real seconds
+ *  at 1× speed (design doc §3.4). Never show these in game-clock time. */
+export function ticksToSeconds(ticks: number): number {
+  return ticks / TICKS_PER_SECOND;
 }

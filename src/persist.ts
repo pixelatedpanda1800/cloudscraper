@@ -11,7 +11,9 @@ import type { LoggedAction, SimState } from './sim/sim';
 // tuning gained the placement rules. v4: express speed/capacity multipliers.
 // v5: tuning gained resident/guest evening-dining probabilities. Each is
 // covered by the hash, so older saves can't be verified and are invalid.
-export const SAVE_VERSION = 5;
+// v6: the hash covers every field of the state; facilities gained `soldFor`
+// and agents `stressStrandedToday`.
+export const SAVE_VERSION = 6;
 
 export interface SaveFile {
   version: number;

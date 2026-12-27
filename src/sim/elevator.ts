@@ -39,7 +39,10 @@ function floorClaimed(shaft: ElevatorShaft, car: ElevatorCar, floor: number): bo
   return false;
 }
 
-/** Next stop in direction `dir` strictly beyond `from` (passenger dests or unclaimed hall calls). */
+/** Next stop in direction `dir` strictly beyond `from`: the nearest passenger
+ *  destination or hall call going the same way. With neither, an empty car
+ *  heads for the farthest call going the other way and turns round there, so
+ *  it never stops for people it isn't going to carry. */
 function nextStopInDir(
   state: SimState,
   shaft: ElevatorShaft,
@@ -53,16 +56,44 @@ function nextStopInDir(
       if (best === null || (dir === 1 ? p.dest < best : p.dest > best)) best = p.dest;
     }
   }
+  let turn: number | null = null;
   const hasRoom = car.passengers.length < carCapacity(state, shaft);
   if (hasRoom) {
     for (let f = shaft.lowFloor; f <= shaft.highFloor; f++) {
       if (dir === 1 ? f <= from : f >= from) continue;
-      if (anyCall(shaft, f) && !floorClaimed(shaft, car, f)) {
+      if (!anyCall(shaft, f) || floorClaimed(shaft, car, f)) continue;
+      if (hasCallAt(shaft, f, dir)) {
         if (best === null || (dir === 1 ? f < best : f > best)) best = f;
+      } else if (turn === null || (dir === 1 ? f > turn : f < turn)) {
+        turn = f;
       }
     }
   }
-  return best;
+  return best ?? (car.passengers.length === 0 ? turn : null);
+}
+
+/** Which way a car stopped at `floor` will load, once `staying` riders remain:
+ *  onward while there is any reason to go on, else whichever way people here
+ *  are waiting to go (longest wait first when the car has no direction). */
+function boardingDir(
+  state: SimState,
+  shaft: ElevatorShaft,
+  car: ElevatorCar,
+  floor: number,
+  staying: number,
+): -1 | 0 | 1 {
+  const up = shaft.queueUp[floor] ?? [];
+  const down = shaft.queueDown[floor] ?? [];
+  if (car.dir !== 0) {
+    if (staying > 0 || hasCallAt(shaft, floor, car.dir)) return car.dir;
+    const other: -1 | 1 = car.dir === 1 ? -1 : 1;
+    if (!hasCallAt(shaft, floor, other)) return car.dir;
+    return nextStopInDir(state, shaft, car, floor, car.dir) === null ? other : car.dir;
+  }
+  if (up.length === 0 && down.length === 0) return 0;
+  if (down.length === 0) return 1;
+  if (up.length === 0) return -1;
+  return state.agents[up[0]].waitTicks >= state.agents[down[0]].waitTicks ? 1 : -1;
 }
 
 function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, floor: number): void {
@@ -89,16 +120,7 @@ function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, fl
   }
   car.passengers = remaining;
 
-  // Board: current direction first; if idle, direction of the longest-waiting head.
-  let dir = car.dir;
-  if (dir === 0) {
-    const up = shaft.queueUp[floor] ?? [];
-    const down = shaft.queueDown[floor] ?? [];
-    if (up.length === 0 && down.length === 0) dir = 0;
-    else if (down.length === 0) dir = 1;
-    else if (up.length === 0) dir = -1;
-    else dir = state.agents[up[0]].waitTicks >= state.agents[down[0]].waitTicks ? 1 : -1;
-  }
+  const dir = boardingDir(state, shaft, car, floor, car.passengers.length);
   if (dir !== 0) {
     const queue = dir === 1 ? shaft.queueUp[floor] : shaft.queueDown[floor];
     const cap = carCapacity(state, shaft);
@@ -129,6 +151,18 @@ function openDoorsAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, fl
   car.doorTicks = state.tuning.doorBaseTicks + moved * state.tuning.doorPerPassengerTicks;
 }
 
+/** Would opening the doors here let anyone on or off? */
+function hasBusinessAt(state: SimState, shaft: ElevatorShaft, car: ElevatorCar, floor: number): boolean {
+  let staying = 0;
+  for (const p of car.passengers) {
+    if (p.dest === floor) return true;
+    staying++;
+  }
+  if (staying >= carCapacity(state, shaft)) return false;
+  const dir = boardingDir(state, shaft, car, floor, staying);
+  return dir !== 0 && hasCallAt(shaft, floor, dir);
+}
+
 function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void {
   if (car.state === 'doors') {
     car.doorTicks--;
@@ -141,7 +175,11 @@ function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void 
     const step = Math.sign(d) * Math.min(Math.abs(d), carSpeed(state, shaft));
     car.pos += step;
     if (Math.abs(car.target - car.pos) < 1e-9) {
-      openDoorsAt(state, shaft, car, car.target);
+      car.pos = car.target;
+      // Another car may have emptied the queue first, or this may just be an
+      // idle car parking: with nobody to let on or off, keep the doors shut.
+      if (hasBusinessAt(state, shaft, car, car.target)) openDoorsAt(state, shaft, car, car.target);
+      else car.state = 'idle';
     }
     return;
   }
@@ -149,8 +187,11 @@ function tickCar(state: SimState, shaft: ElevatorShaft, car: ElevatorCar): void 
   // idle: decide next target
   const here = Math.round(car.pos);
 
-  if (car.passengers.length === 0 && anyCall(shaft, here) && !floorClaimed(shaft, car, here)) {
-    car.dir = 0;
+  if (
+    car.passengers.length === 0 &&
+    !floorClaimed(shaft, car, here) &&
+    hasBusinessAt(state, shaft, car, here)
+  ) {
     openDoorsAt(state, shaft, car, here);
     return;
   }

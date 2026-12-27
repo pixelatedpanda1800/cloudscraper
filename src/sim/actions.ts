@@ -15,7 +15,9 @@ const SHAFT_TILE_WIDTH = 3;
  *  sim state that originates outside the tick loop MUST go through here.
  *  Actions that build charge state.cash and fail (return false) when the
  *  player can't afford them; demolition refunds 80% of what was paid if the
- *  thing was built within the last sim-day (GDD §9). Gameplay numbers come
+ *  thing was built within the last sim-day (GDD §9). Demolishing a sold home
+ *  instead costs a rehousing payment equal to its sale price, and fails when
+ *  the player can't afford it. Gameplay numbers come
  *  from state.tuning (tuning.ts) — setTuning is how they change, so replays
  *  see the same values at the same ticks. */
 
@@ -259,6 +261,7 @@ export function applyAction(state: SimState, action: Action): boolean {
           builtTick: state.tick,
           cost: state.tuning.skyLobbyCost,
           sold: false,
+          soldFor: 0,
           noise: 0,
           satisfaction: state.tuning.satInitial,
           lowSatQuarters: 0,
@@ -306,6 +309,7 @@ export function applyAction(state: SimState, action: Action): boolean {
         builtTick: state.tick,
         cost,
         sold: false,
+        soldFor: 0,
         noise: 0,
         satisfaction: state.tuning.satInitial,
         lowSatQuarters: 0,
@@ -330,7 +334,8 @@ export function applyAction(state: SimState, action: Action): boolean {
       const fac = state.facilities[idx];
       if (fac.kind === 'lobby' && fac.floor === 0) return false; // the ground lobby is forever
       // (sky lobbies can be removed; shafts keep their span, express loses a stop)
-      state.cash += refundFor(state, fac.builtTick, fac.cost);
+      if (state.cash < fac.soldFor) return false; // can't afford to rehouse the owners
+      state.cash += refundFor(state, fac.builtTick, fac.cost) - fac.soldFor;
       state.facilities.splice(idx, 1);
       invalidateFacilityIndex(state);
       recomputeNoise(state);

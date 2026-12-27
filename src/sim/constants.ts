@@ -72,8 +72,8 @@ export const EST_ELEVATOR_WAIT_PER_QUEUED = 4; // marginal delay per person alre
 export const EST_REMAINING_FLOOR = 40; // per floor this leg still leaves uncovered
 
 /** Elevator (standard type only in M0).
- *  Timebase note: 1 tick = 0.6 sim-seconds, so 0.5 floors/tick ≈ 1 floor per
- *  sim-second — realistic elevator speed under the day compression. */
+ *  Timebase note: 20 ticks = 1 real second at 1×, so 0.5 floors/tick = 10
+ *  floors per real second. (On the game clock one tick is 12 seconds.) */
 export const ELEVATOR_SPEED = 0.5; // floors per tick
 export const ELEVATOR_CAPACITY = 20;
 export const DOOR_BASE_TICKS = 10; // open/close overhead per stop

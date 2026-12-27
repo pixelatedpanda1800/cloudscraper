@@ -22,6 +22,8 @@ export type FacilityKind =
  *  mornings. housekeeper: cleans dirty hotel rooms from a housekeeping
  *  office. */
 export type AgentRole = 'officeWorker' | 'resident' | 'staff' | 'hotelGuest' | 'housekeeper';
+/** Fixed order — hash.ts indexes into it. */
+export const AGENT_ROLES: AgentRole[] = ['officeWorker', 'resident', 'staff', 'hotelGuest', 'housekeeper'];
 
 export interface Facility {
   id: number;
@@ -34,6 +36,9 @@ export interface Facility {
   /** One-time-sale units (condos): true once the sale price has been
    *  collected. Selling zeroes `cost` — no demolish refund on a sold unit. */
   sold: boolean;
+  /** What the unit sold for (0 until sold). Demolishing a sold home pays this
+   *  back as a rehousing payment, so build-sell-demolish always loses money. */
+  soldFor: number;
   /** Noise reaching this unit from emitters within ±1 floor / 2 tiles
    *  (GDD §4 adjacency). Recomputed on every place/demolish, stored so the
    *  per-tick stress path and the inspector read plain state. */
@@ -59,6 +64,29 @@ export type AgentActivity =
   | 'riding' // inside an elevator car
   | 'climbing' // on a stair between two floors
   | 'settled'; // at desk / destination, until next schedule event
+/** Fixed orders — hash.ts indexes into them. */
+export const AGENT_ACTIVITIES: AgentActivity[] = ['offsite', 'walking', 'queuing', 'riding', 'climbing', 'settled'];
+
+export type AgentIntent =
+  | 'work'
+  | 'leave'
+  | 'lunch-out'
+  | 'lunch-back'
+  | 'lunch-back-pending'
+  | 'service'
+  | 'none';
+export const AGENT_INTENTS: AgentIntent[] = [
+  'work',
+  'leave',
+  'lunch-out',
+  'lunch-back',
+  'lunch-back-pending',
+  'service',
+  'none',
+];
+
+export type LegVia = 'none' | 'shaft' | 'stair';
+export const LEG_VIAS: LegVia[] = ['none', 'shaft', 'stair'];
 
 export interface Agent {
   id: number;
@@ -72,11 +100,11 @@ export interface Agent {
   destFloor: number;
   /** What to do on arrival at destFloor. 'lunch-back-pending' = lingering at
    *  lunch; 'service' = housekeeper working a room. */
-  intent: 'work' | 'leave' | 'lunch-out' | 'lunch-back' | 'lunch-back-pending' | 'service' | 'none';
+  intent: AgentIntent;
   shaftId: number; // shaft chosen while queuing/riding, else -1
   /** Current floor-changing leg, re-planned at each floor (agents.ts planNextLeg).
    *  A trip is a chain of legs; each leg must end strictly closer to destFloor. */
-  legVia: 'none' | 'shaft' | 'stair';
+  legVia: LegVia;
   legViaId: number; // shaft/stair id, -1 when legVia is 'none'
   legFloor: number; // floor this leg ends at, -1 when no active leg
   climbTicksLeft: number; // >0 only while climbing a stair
@@ -89,6 +117,8 @@ export interface Agent {
   stressWaitToday: number;
   stressNoiseToday: number;
   stressClimbToday: number;
+  /** From standing on a floor with no route onward (no stair or elevator). */
+  stressStrandedToday: number;
   peakStressToday: number;
   worstWaitTicks: number;
   worstWaitShaftId: number;
@@ -109,6 +139,8 @@ export type ShaftType = 'standard' | 'service' | 'express';
 export const SHAFT_TYPES: ShaftType[] = ['standard', 'service', 'express'];
 
 export type CarState = 'idle' | 'moving' | 'doors';
+/** Fixed order — hash.ts indexes into it. */
+export const CAR_STATES: CarState[] = ['idle', 'moving', 'doors'];
 
 export interface ElevatorCar {
   pos: number; // floor position, float

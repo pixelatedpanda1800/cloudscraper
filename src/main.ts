@@ -11,7 +11,7 @@ import {
   TUNING_FIELDS,
 } from './sim/sim';
 import type { Action, LoggedAction, TuningPatch } from './sim/sim';
-import { dayOf } from './sim/clock';
+import { dayOf, ticksToSeconds } from './sim/clock';
 import { loadNewest, saveLocal } from './persist';
 import { CATALOG, tracksSatisfaction } from './sim/catalog';
 import {
@@ -356,6 +356,11 @@ let lastDay = dayOf(state.tick);
 window.addEventListener('beforeunload', () => {
   void saveLocal('exit', state, actionLog); // best effort on close
 });
+// Browsers may kill a closing tab before the save above finishes. Hiding the
+// tab happens first (and also covers switching away), so save then too.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') void saveLocal('exit', state, actionLog);
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); pauseBtn.click(); }
@@ -413,7 +418,12 @@ canvas.addEventListener('click', (e) => {
   if (buildMode === 'demolish') {
     const facilityId = pickFacility(state, canvas.height, px, py);
     if (facilityId !== null) {
+      const before = actionLog.length;
       doAction({ type: 'demolishFacility', facilityId });
+      const soldFor = facilityById(state, facilityId)?.soldFor ?? 0;
+      if (actionLog.length === before && soldFor > 0) {
+        saveInfo.textContent = ` rehousing the owners costs $${soldFor.toLocaleString('en-US')}`;
+      }
       return;
     }
     const stairId = pickStair(state, canvas.height, px, py);
@@ -487,9 +497,9 @@ function renderPanel(): void {
       kv('Stress', `${a.stress.toFixed(1)} / 100 (peak today ${a.peakStressToday.toFixed(0)})`) +
       kv(
         'From',
-        `waits ${a.stressWaitToday.toFixed(1)} · noise ${a.stressNoiseToday.toFixed(1)} · stairs ${a.stressClimbToday.toFixed(1)}`,
+        `waits ${a.stressWaitToday.toFixed(1)} · noise ${a.stressNoiseToday.toFixed(1)} · stairs ${a.stressClimbToday.toFixed(1)} · no route ${a.stressStrandedToday.toFixed(1)}`,
       ) +
-      kv('Waiting', a.activity === 'queuing' ? `${(a.waitTicks / TICKS_PER_SECOND).toFixed(0)}s` : '—') +
+      kv('Waiting', a.activity === 'queuing' ? `${ticksToSeconds(a.waitTicks).toFixed(0)}s` : '—') +
       kv('Role', a.role) +
       kv('Home', home ? `${home.kind}, floor ${home.floor}` : 'demolished — departed') +
       kv('Arrives', fmtTod(a.arriveTick)) +
@@ -501,7 +511,7 @@ function renderPanel(): void {
     if (a.worstWaitShaftId >= 0) {
       panel.append(
         jumpButton(
-          `→ worst wait (${Math.round(a.worstWaitTicks / TICKS_PER_SECOND)}s, shaft #${a.worstWaitShaftId})`,
+          `→ worst wait (${Math.round(ticksToSeconds(a.worstWaitTicks))}s, shaft #${a.worstWaitShaftId})`,
           () => selectShaft(a.worstWaitShaftId),
         ),
       );
@@ -518,6 +528,7 @@ function renderPanel(): void {
       `<h3>${f.kind} (floor ${f.floor})</h3>` +
       kv('Tenants', f.vacant ? 'vacant' : `${tenants}`) +
       kv('Noise', f.noise > 0 ? `${f.noise} (stressing residents)` : '—');
+    if (f.soldFor > 0) html += kv('Rehousing cost', `$${f.soldFor.toLocaleString('en-US')} to demolish`);
     if (tracksSatisfaction(def)) html += kv('Satisfaction', `${f.satisfaction.toFixed(0)} / 100`);
     if (f.kind === 'hotel') html += kv('Room', f.dirty ? 'dirty — needs housekeeping' : 'clean');
     panel.innerHTML = html;
@@ -541,6 +552,8 @@ function renderPanel(): void {
               selectFacility(c.emitterFacilityId!),
             ),
           );
+        } else if (c.cause === 'no route') {
+          panel.insertAdjacentHTML('beforeend', kv('No way to get here', `stuck on floor ${c.floor}`));
         } else {
           panel.insertAdjacentHTML('beforeend', kv('Complaint', c.cause));
         }
@@ -560,7 +573,7 @@ function renderPanel(): void {
     const riding = shaft.cars.reduce((n, c) => n + c.passengers.length, 0);
     const avgWait =
       shaft.boardedToday > 0
-        ? `${(shaft.waitTicksToday / shaft.boardedToday / TICKS_PER_SECOND).toFixed(0)}s over ${shaft.boardedToday} riders`
+        ? `${ticksToSeconds(shaft.waitTicksToday / shaft.boardedToday).toFixed(0)}s over ${shaft.boardedToday} riders`
         : '—';
     panel.innerHTML =
       `<h3>Shaft #${shaft.id} (${shaft.type})</h3>` +
